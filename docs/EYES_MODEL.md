@@ -14,10 +14,10 @@ This document records the license validation and architectural boundary for eye/
 
 ## 2. `Option B` Runtime Evaluation (`tract-onnx` vs `ort`)
 
-| Crate | Upstream Source | Verified License | Native Runtime Burden | Recommendation |
-| --- | --- | --- | --- | --- |
-| `tract-onnx` | `sonos/tract` (`onnx/Cargo.toml`) | **`MIT OR Apache-2.0`** | **None** — pure Rust inference engine; no C/C++ shared library required | **Preferred** for `zorya-photo` (keeps single-binary pure Rust distribution and matches crate license) |
-| `ort` | `pykeio/ort` (`Cargo.toml`) | **`MIT OR Apache-2.0`** | **High** — binds to C++ ONNX Runtime (`libonnxruntime`), requiring dynamic/static native binaries or build-time downloads | **Defer / optional** only if GPU/EP acceleration is needed later |
+| Crate | Upstream Source | Verified License | Pinned Version | Native Runtime Burden | Recommendation |
+| --- | --- | --- | --- | --- | --- |
+| `tract-onnx` | `sonos/tract` (`onnx/Cargo.toml`, tag `v0.23.11`) | **`MIT OR Apache-2.0`** | **`0.23.11`** (`ml-eyes` optional feature) | **None** — pure Rust inference engine; no C/C++ shared library required | **Preferred** for `zorya-photo` (keeps single-binary pure Rust distribution and matches crate license) |
+| `ort` | `pykeio/ort` (`Cargo.toml`) | **`MIT OR Apache-2.0`** | — | **High** — binds to C++ ONNX Runtime (`libonnxruntime`), requiring dynamic/static native binaries or build-time downloads | **Defer / optional** only if GPU/EP acceleration is needed later |
 
 ---
 
@@ -31,30 +31,18 @@ This document records the license validation and architectural boundary for eye/
 
 ---
 
-## 4. `EyeAnalyzer` Trait Shape (`src/eyes.rs`)
+## 4. `EyeAnalyzer` Trait, EAR Utilities & `ml-eyes` Provider (`src/eyes.rs`)
 
-```rust
-pub enum EyeState {
-    Open,
-    Closed,
-    Unknown,
-}
+- **Always-compiled pure utilities (default build, zero `tract` dependency):**
+  - `EyeState` (`Open`, `Closed`, `Unknown`) and `EyeState::from_ear(ear, threshold)` (`DEFAULT_EYE_AR_OPEN_THRESHOLD = 0.20`).
+  - `EyeLandmarkPoint` and `compute_eye_aspect_ratio(&[EyeLandmarkPoint; 6])` with finite + `[0.0, 1.0]` coordinate validation.
+  - `ManualEyeAnnotation` and `analyze_with_fallback(primary, luma, width, height, manual)` falling back to `Option C` manual annotations when ML returns `None` or an empty report.
+  - `EyeError` (`ModelNotFound`, `Io`, `ModelLoad`, `UnsupportedModelLayout`).
+- **Optional `ml-eyes` Cargo feature (`--features ml-eyes`):**
+  - Enables `tract-onnx = "0.23.11"` (`MIT OR Apache-2.0`).
+  - Exposes `TractEyeAnalyzer::from_onnx_path(path)` which validates file existence, loads the ONNX graph, and checks 4D NCHW input rank.
+  - `TractEyeAnalyzer::analyze_luma_checked` returns `EyeError::UnsupportedModelLayout` (and `EyeAnalyzer::analyze_luma` returns `None`) rather than faking detections.
 
-pub struct EyeObservation {
-    pub side: Option<String>,
-    pub state: EyeState,
-    pub focus_score: Option<FocusScore>,
-}
-
-pub struct EyeAnalysisReport {
-    pub eyes: Vec<EyeObservation>,
-}
-
-pub trait EyeAnalyzer {
-    fn analyze_luma(&self, luma: &[u8], width: usize, height: usize) -> Option<EyeAnalysisReport>;
-}
-```
-
-### Next Step Design (Not Implemented Here)
-1. Keep ML behind an optional Cargo feature (e.g. `eyes-ml`) using `tract-onnx` (`MIT OR Apache-2.0`) and an explicit model-path/download or MIT-licensed YuNet `.onnx` artifact.
-2. When ML is disabled or unavailable, fall back to `Option C` (`mwg-rs:Regions` face crop focus) and `validate_eye_state_tag` manual XMP annotations.
+### Remaining Blocker Before Real ML Eye Detection
+1. Supply and pin a specific, license-validated `.onnx` weights artifact (e.g. a pinned `opencv_zoo` `face_detection_yunet` commit + SHA-256, or a pinned Apache-2.0 6-point/mesh eye-landmark ONNX model) along with its exact input preprocessing and output tensor decoding contract.
+2. No `.onnx` weights are bundled in the repository or downloaded at runtime/test-time.

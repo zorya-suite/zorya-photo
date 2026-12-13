@@ -7,7 +7,13 @@ pub mod selector;
 
 use std::path::Path;
 
-pub use eyes::{validate_eye_state_tag, EyeAnalysisReport, EyeAnalyzer, EyeObservation, EyeState};
+#[cfg(feature = "ml-eyes")]
+pub use eyes::TractEyeAnalyzer;
+pub use eyes::{
+    analyze_with_fallback, compute_eye_aspect_ratio, validate_eye_state_tag, EyeAnalysisReport,
+    EyeAnalyzer, EyeError, EyeLandmarkPoint, EyeObservation, EyeState, ManualEyeAnnotation,
+    DEFAULT_EYE_AR_OPEN_THRESHOLD,
+};
 pub use focus::{
     compute_grayscale_focus_score, compute_jpeg_preview_focus_score, compute_region_focus_score,
     decode_jpeg_to_luma, FocusScore,
