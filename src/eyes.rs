@@ -298,7 +298,8 @@ pub fn sha256_hex(data: &[u8]) -> String {
     }
     padded.extend_from_slice(&bit_len.to_be_bytes());
 
-    for chunk in padded.chunks_exact(64) {
+    let (chunks, _) = padded.as_chunks::<64>();
+    for chunk in chunks {
         let mut w = [0_u32; 64];
         for (i, word) in w.iter_mut().take(16).enumerate() {
             let base = i * 4;
@@ -556,7 +557,7 @@ impl TractEyeAnalyzer {
         let input_fact = model
             .input_fact(0)
             .map_err(|err| EyeError::UnsupportedModelLayout(err.to_string()))?;
-        let input_rank = input_fact.rank();
+        let input_rank = input_fact.shape.rank();
         if input_rank != 4 {
             return Err(EyeError::UnsupportedModelLayout(format!(
                 "expected 4D NCHW image input tensor, found rank {input_rank}"

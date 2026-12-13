@@ -415,9 +415,7 @@ fn find_jpeg_end(bytes: &[u8], soi: usize) -> Option<usize> {
             0xDA => {
                 i = skip_segment_body(bytes, i)?;
                 while i < bytes.len() {
-                    let Some(rel_ff) = bytes[i..].iter().position(|&b| b == 0xFF) else {
-                        return None;
-                    };
+                    let rel_ff = bytes[i..].iter().position(|&b| b == 0xFF)?;
                     let marker_start = i + rel_ff;
                     let mut j = marker_start;
                     while j < bytes.len() && bytes[j] == 0xFF {
