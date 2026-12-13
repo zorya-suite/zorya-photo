@@ -9,7 +9,7 @@ static CSV_TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// CSV header row for [`render_selection_csv`].
 pub const SELECTION_CSV_HEADER: &str =
-    "file_name,path,decision,rejection_reasons,rating,label,focus_score,exif_datetime_original";
+    "file_name,path,decision,rejection_reasons,rating,label,focus_score,exif_datetime_original,favorite";
 
 /// Errors returned when safely writing a selection CSV report to disk.
 #[derive(Debug)]
@@ -116,6 +116,7 @@ pub fn render_selection_csv(report: &SelectionReport) -> String {
             .map(|f| format!("{:.2}", f.score))
             .unwrap_or_default();
         let exif_dt_str = cand.exif_datetime_original.as_deref().unwrap_or("");
+        let favorite_str = if cand.favorite { "true" } else { "false" };
 
         let fields = [
             escape_csv_field(&cand.file_name),
@@ -126,6 +127,7 @@ pub fn render_selection_csv(report: &SelectionReport) -> String {
             escape_csv_field(label_str),
             escape_csv_field(&focus_str),
             escape_csv_field(exif_dt_str),
+            escape_csv_field(favorite_str),
         ];
 
         out.push_str(&fields.join(","));
@@ -273,6 +275,7 @@ mod tests {
             height: 240,
         });
         keep.exif_datetime_original = Some(String::from("2026:05:01 12:00:00"));
+        keep.favorite = true;
 
         let reject = sample_candidate("plain_02.txt", Some("txt"));
 
@@ -305,9 +308,9 @@ mod tests {
 
         let csv = render_selection_csv(&report);
         let expected = concat!(
-            "file_name,path,decision,rejection_reasons,rating,label,focus_score,exif_datetime_original\n",
-            "\"\"\"hero\"\"_01.cr3\",\"dir,1/\"\"hero\"\"_01.cr3\",Keep,,5,\"Top, \"\"Pick\"\"\nHero\",42.50,2026:05:01 12:00:00\n",
-            "plain_02.txt,plain_02.txt,Reject,UnsupportedExtension;EmptyFile,,,,\n",
+            "file_name,path,decision,rejection_reasons,rating,label,focus_score,exif_datetime_original,favorite\n",
+            "\"\"\"hero\"\"_01.cr3\",\"dir,1/\"\"hero\"\"_01.cr3\",Keep,,5,\"Top, \"\"Pick\"\"\nHero\",42.50,2026:05:01 12:00:00,true\n",
+            "plain_02.txt,plain_02.txt,Reject,UnsupportedExtension;EmptyFile,,,,,false\n",
         );
         assert_eq!(csv, expected);
     }
