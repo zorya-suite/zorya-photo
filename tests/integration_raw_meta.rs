@@ -259,3 +259,81 @@ fn scan_and_select_loads_sidecar_xmp_with_explicit_precedence() {
         assert_eq!(&after, original, "fixture {name} must not be modified");
     }
 }
+
+#[test]
+fn cli_export_previews_writes_to_output_dir_without_overwriting_or_mutating_sources() {
+    let temp = TempTestDir::new("export_previews");
+    let source_dir = temp.path().join("source");
+    let output_dir = temp.path().join("nested").join("previews_out");
+    fs::create_dir_all(&source_dir).expect("create source dir");
+
+    let preview_a = synthetic_jpeg(b"preview_bytes_for_shot_a");
+    let mut raw_a = vec![0x49, 0x49, 0x2A, 0x00];
+    raw_a.extend_from_slice(&preview_a);
+
+    let preview_collision = synthetic_jpeg(b"new_preview_that_must_not_overwrite");
+    let mut raw_collision = vec![0x4D, 0x4D, 0x00, 0x2A];
+    raw_collision.extend_from_slice(&preview_collision);
+
+    let raw_no_preview = b"synthetic-dng-without-preview".to_vec();
+    let sidecar_a = b"<x:xmpmeta><rdf:Description xmp:Rating=\"4\"/></x:xmpmeta>".to_vec();
+
+    let source_fixtures: Vec<(&str, Vec<u8>)> = vec![
+        ("shot_a.CR3", raw_a),
+        ("shot_a.xmp", sidecar_a),
+        ("shot_b.dng", raw_no_preview),
+        ("existing.nef", raw_collision),
+    ];
+    for (name, bytes) in &source_fixtures {
+        fs::write(source_dir.join(name), bytes).expect("write source fixture");
+    }
+
+    // First run creates output_dir automatically and writes previews without touching source_dir.
+    let bin = env!("CARGO_BIN_EXE_zorya-photo");
+    let first_run = Command::new(bin)
+        .arg(&source_dir)
+        .arg("--export-previews")
+        .arg(&output_dir)
+        .output()
+        .expect("run zorya-photo --export-previews");
+    assert!(first_run.status.success());
+    assert!(output_dir.is_dir(), "output directory must be created");
+
+    let exported_a =
+        fs::read(output_dir.join("shot_a_preview.jpg")).expect("read exported preview");
+    assert_eq!(exported_a, preview_a);
+    assert!(!output_dir.join("shot_b_preview.jpg").exists());
+    assert!(!source_dir.join("shot_a_preview.jpg").exists());
+
+    // Replace existing_preview.jpg with a sentinel file and re-run to verify no overwrite occurs.
+    let sentinel = b"existing-different-file-must-not-be-overwritten".to_vec();
+    fs::write(output_dir.join("existing_preview.jpg"), &sentinel).expect("write sentinel file");
+    let _ = fs::remove_file(output_dir.join("shot_a_preview.jpg"));
+
+    let second_run = Command::new(bin)
+        .arg(&source_dir)
+        .arg("--export-previews")
+        .arg(&output_dir)
+        .output()
+        .expect("re-run zorya-photo --export-previews");
+    assert!(second_run.status.success());
+    let stdout = String::from_utf8(second_run.stdout).expect("cli stdout utf8");
+    assert!(stdout.contains("Previews exported: 1"));
+    assert!(stdout.contains("Skipped (no preview): 2"));
+    assert!(stdout.contains("Skipped (already exists): 1"));
+
+    assert_eq!(
+        fs::read(output_dir.join("existing_preview.jpg")).expect("read sentinel after re-run"),
+        sentinel,
+        "existing different file must not be overwritten"
+    );
+
+    // Verify all source RAW and sidecar files are byte-for-byte unchanged.
+    for (name, original) in &source_fixtures {
+        let after = fs::read(source_dir.join(name)).expect("read source fixture after export");
+        assert_eq!(
+            &after, original,
+            "source fixture {name} must not be modified"
+        );
+    }
+}

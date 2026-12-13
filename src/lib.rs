@@ -12,8 +12,8 @@ pub use model::{
 pub use raw_meta::{
     extract_embedded_jpeg_preview, extract_embedded_xmp, extract_raw_metadata_from_bytes,
     extract_raw_metadata_from_file, extract_sidecar_xmp_for_raw, find_sidecar_xmp_path,
-    is_raw_extension, parse_xmp_summary, EmbeddedJpegPreview, RawMetadata, SidecarXmpMetadata,
-    RAW_EXTENSIONS,
+    is_raw_extension, parse_xmp_summary, plan_preview_export_path, preview_export_filename,
+    EmbeddedJpegPreview, RawMetadata, SidecarXmpMetadata, RAW_EXTENSIONS,
 };
 pub use scanner::{scan_directory, ScanError};
 pub use selector::{evaluate_candidate, evaluate_candidates};

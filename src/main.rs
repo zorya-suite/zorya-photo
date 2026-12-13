@@ -1,7 +1,12 @@
 use clap::Parser;
-use std::path::PathBuf;
+use std::fs::{self, OpenOptions};
+use std::io::{ErrorKind, Write};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use zorya_photo::{scan_and_select, SelectionCriteria, SelectionDecision, SelectionReport};
+use zorya_photo::{
+    extract_raw_metadata_from_file, plan_preview_export_path, scan_and_select, SelectionCriteria,
+    SelectionDecision, SelectionReport,
+};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -28,6 +33,17 @@ struct Cli {
     /// Output the selection report as pretty-printed JSON
     #[arg(long)]
     json: bool,
+
+    /// Optional output directory for writing extracted embedded JPEG previews
+    #[arg(long, value_name = "DIR")]
+    export_previews: Option<PathBuf>,
+}
+
+#[derive(Debug, Default)]
+struct ExportStats {
+    exported: usize,
+    skipped_no_preview: usize,
+    skipped_existing: usize,
 }
 
 fn main() -> ExitCode {
@@ -47,6 +63,18 @@ fn main() -> ExitCode {
         }
     };
 
+    let export_stats = if let Some(output_dir) = cli.export_previews.as_deref() {
+        match export_previews(&report, output_dir) {
+            Ok(stats) => Some(stats),
+            Err(err) => {
+                eprintln!("error exporting previews: {err}");
+                return ExitCode::FAILURE;
+            }
+        }
+    } else {
+        None
+    };
+
     if cli.json {
         match serde_json::to_string_pretty(&report) {
             Ok(json) => println!("{json}"),
@@ -57,9 +85,60 @@ fn main() -> ExitCode {
         }
     } else {
         print_human_report(&report);
+        if let Some(stats) = export_stats {
+            println!(
+                "Previews exported: {} | Skipped (no preview): {} | Skipped (already exists): {}",
+                stats.exported, stats.skipped_no_preview, stats.skipped_existing
+            );
+        }
     }
 
     ExitCode::SUCCESS
+}
+
+/// Writes extracted embedded JPEG previews to `output_dir` using `<stem>_preview.jpg`.
+///
+/// Creates `output_dir` if missing. Uses `create_new(true)` so existing files are never
+/// overwritten (recorded as `skipped_existing`). Source RAW and sidecar files are only
+/// opened read-only.
+fn export_previews(report: &SelectionReport, output_dir: &Path) -> std::io::Result<ExportStats> {
+    fs::create_dir_all(output_dir)?;
+    let mut stats = ExportStats::default();
+
+    for item in &report.items {
+        if item.candidate.embedded_preview.is_none() {
+            stats.skipped_no_preview += 1;
+            continue;
+        }
+
+        let Some(dest_path) = plan_preview_export_path(&item.candidate.path, output_dir) else {
+            stats.skipped_no_preview += 1;
+            continue;
+        };
+
+        let raw_meta = extract_raw_metadata_from_file(&item.candidate.path)?;
+        let Some(preview) = raw_meta.jpeg_preview else {
+            stats.skipped_no_preview += 1;
+            continue;
+        };
+
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&dest_path)
+        {
+            Ok(mut file) => {
+                file.write_all(&preview.bytes)?;
+                stats.exported += 1;
+            }
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => {
+                stats.skipped_existing += 1;
+            }
+            Err(err) => return Err(err),
+        }
+    }
+
+    Ok(stats)
 }
 
 fn print_human_report(report: &SelectionReport) {

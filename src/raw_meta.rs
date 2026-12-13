@@ -467,6 +467,36 @@ fn unescape_xml_entities(input: &str) -> String {
         .replace("&amp;", "&")
 }
 
+/// Builds a safe, deterministic `<stem>_preview.jpg` filename from `source_path`.
+///
+/// Any path separators or NUL bytes in the stem are replaced with `_` so the
+/// resulting filename is always a single relative path component.
+#[must_use]
+pub fn preview_export_filename(source_path: &Path) -> Option<String> {
+    let raw_stem = source_path.file_stem()?.to_string_lossy();
+    let sanitized: String = raw_stem
+        .chars()
+        .map(|ch| match ch {
+            '/' | '\\' | '\0' => '_',
+            other => other,
+        })
+        .collect();
+    let trimmed = sanitized.trim_matches('.');
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(format!("{trimmed}_preview.jpg"))
+}
+
+/// Plans the destination path inside `output_dir` for an exported preview.
+#[must_use]
+pub fn plan_preview_export_path(
+    source_path: &Path,
+    output_dir: &Path,
+) -> Option<std::path::PathBuf> {
+    preview_export_filename(source_path).map(|name| output_dir.join(name))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -783,5 +813,22 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn builds_safe_deterministic_preview_export_paths() {
+        assert_eq!(
+            preview_export_filename(Path::new("/photos/IMG_0001.CR3")).as_deref(),
+            Some("IMG_0001_preview.jpg")
+        );
+        assert_eq!(
+            preview_export_filename(Path::new("nested/shot.dng")).as_deref(),
+            Some("shot_preview.jpg")
+        );
+        assert_eq!(preview_export_filename(Path::new("..")), None);
+        assert_eq!(
+            plan_preview_export_path(Path::new("/src/IMG_0001.CR3"), Path::new("/out/previews")),
+            Some(PathBuf::from("/out/previews/IMG_0001_preview.jpg"))
+        );
     }
 }
