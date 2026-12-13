@@ -24,9 +24,9 @@ pub use focus::{
     decode_jpeg_to_luma, FocusScore,
 };
 pub use model::{
-    normalize_extension, DuplicateGroup, EmbeddedJpegPreviewInfo, EvaluatedPhoto, FaceRegion,
-    PhotoCandidate, RejectionReason, SelectionCriteria, SelectionDecision, SelectionReport,
-    XmpSummary, DEFAULT_ALLOWED_EXTENSIONS,
+    normalize_extension, BurstGroup, DuplicateGroup, EmbeddedJpegPreviewInfo, EvaluatedPhoto,
+    FaceRegion, PhotoCandidate, RejectionReason, SelectionCriteria, SelectionDecision,
+    SelectionReport, XmpSummary, DEFAULT_ALLOWED_EXTENSIONS,
 };
 pub use raw_meta::{
     build_xmp_packet, escape_xml, extract_embedded_jpeg_preview, extract_embedded_xmp,
@@ -37,7 +37,9 @@ pub use raw_meta::{
     XmpWriteError, RAW_EXTENSIONS,
 };
 pub use scanner::{scan_directory, ScanError};
-pub use selector::{detect_duplicate_groups, evaluate_candidate, evaluate_candidates};
+pub use selector::{
+    detect_burst_groups, detect_duplicate_groups, evaluate_candidate, evaluate_candidates,
+};
 pub use viewer::{
     escape_html, render_selection_html, render_selection_html_with_options, ViewerOptions,
 };

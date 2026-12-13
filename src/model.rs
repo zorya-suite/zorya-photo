@@ -220,6 +220,20 @@ pub struct DuplicateGroup {
     pub paths: Vec<PathBuf>,
 }
 
+/// Report-only burst group inferred from consecutive/shared filename stems in the same
+/// directory (non-numeric prefix + trailing numeric sequence, e.g. `IMG_1201`, `IMG_1202`).
+///
+/// Limitation: this heuristic groups purely by filename prefix within a directory without
+/// inspecting EXIF `DateTimeOriginal` capture timestamps (e.g. `DSC_0001` and `DSC_0002`
+/// in the same directory are grouped even if captured on different days).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BurstGroup {
+    pub directory: PathBuf,
+    pub prefix: String,
+    pub numbers: Vec<u64>,
+    pub paths: Vec<PathBuf>,
+}
+
 /// Structured summary of a selection pass across a set of candidates.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SelectionReport {
@@ -228,6 +242,8 @@ pub struct SelectionReport {
     pub rejected: usize,
     pub duplicate_group_count: usize,
     pub duplicate_groups: Vec<DuplicateGroup>,
+    pub burst_group_count: usize,
+    pub burst_groups: Vec<BurstGroup>,
     pub items: Vec<EvaluatedPhoto>,
 }
 

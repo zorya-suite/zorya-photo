@@ -189,8 +189,12 @@ fn export_previews(report: &SelectionReport, output_dir: &Path) -> std::io::Resu
 
 fn print_human_report(report: &SelectionReport) {
     println!(
-        "Scanned: {} | Kept: {} | Rejected: {} | Duplicate groups: {}",
-        report.total_scanned, report.kept, report.rejected, report.duplicate_group_count
+        "Scanned: {} | Kept: {} | Rejected: {} | Duplicate groups: {} | Burst groups: {}",
+        report.total_scanned,
+        report.kept,
+        report.rejected,
+        report.duplicate_group_count,
+        report.burst_group_count
     );
 
     for item in &report.items {
@@ -269,6 +273,24 @@ fn print_human_report(report: &SelectionReport) {
                 idx + 1,
                 group.preview_hash,
                 group.preview_len,
+                group.paths.len()
+            );
+            for path in &group.paths {
+                println!("    - {}", path.display());
+            }
+        }
+    }
+
+    if !report.burst_groups.is_empty() {
+        println!("Burst sequence groups ({}):", report.burst_group_count);
+        for (idx, group) in report.burst_groups.iter().enumerate() {
+            let nums: Vec<String> = group.numbers.iter().map(ToString::to_string).collect();
+            println!(
+                "  Burst {}: dir={}, prefix=\"{}\", numbers=[{}] ({} files)",
+                idx + 1,
+                group.directory.display(),
+                group.prefix,
+                nums.join(", "),
                 group.paths.len()
             );
             for path in &group.paths {

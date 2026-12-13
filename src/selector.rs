@@ -1,9 +1,10 @@
 use crate::model::{
-    DuplicateGroup, EvaluatedPhoto, PhotoCandidate, RejectionReason, SelectionCriteria,
-    SelectionDecision, SelectionReport,
+    normalize_extension, BurstGroup, DuplicateGroup, EvaluatedPhoto, PhotoCandidate,
+    RejectionReason, SelectionCriteria, SelectionDecision, SelectionReport,
+    DEFAULT_ALLOWED_EXTENSIONS,
 };
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Evaluates a single `PhotoCandidate` deterministically against `SelectionCriteria`.
 #[must_use]
@@ -133,6 +134,82 @@ pub fn detect_duplicate_groups(candidates: &[PhotoCandidate]) -> Vec<DuplicateGr
         .collect()
 }
 
+/// Splits a file stem into `(non_empty_non_numeric_prefix, trailing_number)`.
+///
+/// Returns `None` for non-numeric stems (`portrait`) or all-numeric stems (`1201`).
+fn split_burst_stem(stem: &str) -> Option<(&str, u64)> {
+    let trimmed = stem.trim_end_matches(|c: char| c.is_ascii_digit());
+    let prefix_len = trimmed.len();
+    if prefix_len == 0 || prefix_len == stem.len() {
+        return None;
+    }
+    let digits = stem.get(prefix_len..)?;
+    let number = digits.parse::<u64>().ok()?;
+    Some((trimmed, number))
+}
+
+/// Groups photo candidates in the same parent directory whose file stems share a
+/// non-numeric prefix followed by a trailing numeric sequence (e.g. `IMG_1201`,
+/// `IMG_1202`, `IMG_1203` -> prefix `IMG_`), with `>= 2` members.
+///
+/// Only candidates with recognized photo extensions (`DEFAULT_ALLOWED_EXTENSIONS`) are
+/// considered so sidecar `.xmp` or `.txt` files never create false bursts with a single RAW.
+///
+/// Limitation: groups purely by filename sequence within a directory without inspecting EXIF
+/// capture timestamps (e.g. `DSC_0001` and `DSC_0002` in the same folder are grouped even if
+/// captured on different days). Report-only; does not alter `Keep`/`Reject` decisions.
+///
+/// Output is deterministic: groups sorted by `(directory, prefix)`, members sorted by
+/// `(number, path)`.
+#[must_use]
+pub fn detect_burst_groups(candidates: &[PhotoCandidate]) -> Vec<BurstGroup> {
+    let mut buckets: BTreeMap<(PathBuf, String), Vec<(u64, PathBuf)>> = BTreeMap::new();
+
+    for candidate in candidates {
+        let is_photo = candidate.extension.as_deref().is_some_and(|ext| {
+            DEFAULT_ALLOWED_EXTENSIONS.contains(&normalize_extension(ext).as_str())
+        });
+        if !is_photo {
+            continue;
+        }
+
+        let Some(stem) = candidate.path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let Some((prefix, number)) = split_burst_stem(stem) else {
+            continue;
+        };
+        let directory = candidate
+            .path
+            .parent()
+            .unwrap_or_else(|| Path::new(""))
+            .to_path_buf();
+
+        buckets
+            .entry((directory, prefix.to_string()))
+            .or_default()
+            .push((number, candidate.path.clone()));
+    }
+
+    buckets
+        .into_iter()
+        .filter_map(|((directory, prefix), mut members)| {
+            if members.len() < 2 {
+                return None;
+            }
+            members.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+            let numbers = members.iter().map(|(n, _)| *n).collect();
+            let paths = members.into_iter().map(|(_, p)| p).collect();
+            Some(BurstGroup {
+                directory,
+                prefix,
+                numbers,
+                paths,
+            })
+        })
+        .collect()
+}
+
 /// Evaluates all candidates against `criteria` and produces a deterministic `SelectionReport`.
 #[must_use]
 pub fn evaluate_candidates(
@@ -149,6 +226,8 @@ pub fn evaluate_candidates(
     let rejected = total_scanned - kept;
     let duplicate_groups = detect_duplicate_groups(candidates);
     let duplicate_group_count = duplicate_groups.len();
+    let burst_groups = detect_burst_groups(candidates);
+    let burst_group_count = burst_groups.len();
 
     SelectionReport {
         total_scanned,
@@ -156,6 +235,8 @@ pub fn evaluate_candidates(
         rejected,
         duplicate_group_count,
         duplicate_groups,
+        burst_group_count,
+        burst_groups,
         items,
     }
 }
@@ -445,6 +526,89 @@ mod tests {
         assert_eq!(
             report.duplicate_groups[1].paths,
             vec![PathBuf::from("a_shot.dng"), PathBuf::from("b_shot.cr3")]
+        );
+    }
+
+    #[test]
+    fn detects_filename_burst_groups_deterministically_without_altering_decisions_or_duplicates() {
+        use crate::model::EmbeddedJpegPreviewInfo;
+
+        let mut c3 = make_candidate("dir_b/IMG_1203.cr3", Some("cr3"), 2048);
+        c3.embedded_preview = Some(EmbeddedJpegPreviewInfo {
+            offset: 4,
+            byte_len: 128,
+        });
+        c3.preview_hash = Some(0x9999);
+
+        let mut c1 = make_candidate("dir_b/IMG_1201.cr3", Some("cr3"), 2048);
+        c1.embedded_preview = Some(EmbeddedJpegPreviewInfo {
+            offset: 4,
+            byte_len: 128,
+        });
+        c1.preview_hash = Some(0x9999);
+
+        let c2 = make_candidate("dir_b/IMG_1202.cr3", Some("cr3"), 2048);
+
+        // Different directory -> separate group (or singleton if only 1).
+        let other_dir_1 = make_candidate("dir_a/IMG_1204.cr3", Some("cr3"), 2048);
+        let other_dir_2 = make_candidate("dir_a/IMG_1205.cr3", Some("cr3"), 2048);
+
+        // Different prefix in dir_b -> singleton excluded.
+        let diff_prefix = make_candidate("dir_b/DSC_1204.cr3", Some("cr3"), 2048);
+
+        // Non-numeric and all-numeric stems -> excluded.
+        let non_numeric = make_candidate("dir_b/portrait.cr3", Some("cr3"), 2048);
+        let all_numeric = make_candidate("dir_b/1201.cr3", Some("cr3"), 2048);
+
+        // Sidecar .xmp with matching stem -> ignored so a single RAW + .xmp isn't a burst.
+        let single_raw = make_candidate("dir_b/SOLO_0001.cr3", Some("cr3"), 2048);
+        let single_xmp = make_candidate("dir_b/SOLO_0001.xmp", Some("xmp"), 512);
+
+        let report = evaluate_candidates(
+            &[
+                c3,
+                other_dir_2,
+                c1,
+                diff_prefix,
+                non_numeric,
+                all_numeric,
+                c2,
+                other_dir_1,
+                single_raw,
+                single_xmp,
+            ],
+            &SelectionCriteria::default(),
+        );
+
+        // Keep/Reject decisions and duplicate_groups remain completely unaffected.
+        assert_eq!(report.total_scanned, 10);
+        assert_eq!(report.kept, 9);
+        assert_eq!(report.rejected, 1);
+        assert_eq!(report.duplicate_group_count, 1);
+
+        // Deterministic ordering by (directory, prefix): dir_a/IMG_ then dir_b/IMG_.
+        assert_eq!(report.burst_group_count, 2);
+        assert_eq!(report.burst_groups[0].directory, PathBuf::from("dir_a"));
+        assert_eq!(report.burst_groups[0].prefix, "IMG_");
+        assert_eq!(report.burst_groups[0].numbers, vec![1204, 1205]);
+        assert_eq!(
+            report.burst_groups[0].paths,
+            vec![
+                PathBuf::from("dir_a/IMG_1204.cr3"),
+                PathBuf::from("dir_a/IMG_1205.cr3")
+            ]
+        );
+
+        assert_eq!(report.burst_groups[1].directory, PathBuf::from("dir_b"));
+        assert_eq!(report.burst_groups[1].prefix, "IMG_");
+        assert_eq!(report.burst_groups[1].numbers, vec![1201, 1202, 1203]);
+        assert_eq!(
+            report.burst_groups[1].paths,
+            vec![
+                PathBuf::from("dir_b/IMG_1201.cr3"),
+                PathBuf::from("dir_b/IMG_1202.cr3"),
+                PathBuf::from("dir_b/IMG_1203.cr3"),
+            ]
         );
     }
 }

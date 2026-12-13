@@ -47,6 +47,7 @@ pub fn render_selection_html_with_options(
     options: &ViewerOptions,
 ) -> String {
     let dup_lookup = build_duplicate_lookup(report);
+    let burst_lookup = build_burst_lookup(report);
     let focus_scored_count = report
         .items
         .iter()
@@ -114,12 +115,14 @@ h2 { margin: 22px 0 12px 0; font-size: 1.05rem; color: #d1d6e0; }\n\
     <span class=\"stat\">Kept: {}</span>\n\
     <span class=\"stat\">Rejected: {}</span>\n\
     <span class=\"stat\">Duplicate groups: {}</span>\n\
+    <span class=\"stat\">Burst groups: {}</span>\n\
     <span class=\"stat\">With focus: {}</span>\n\
     <span class=\"stat\">Face regions: {}</span>",
         report.total_scanned,
         report.kept,
         report.rejected,
         report.duplicate_group_count,
+        report.burst_group_count,
         focus_scored_count,
         face_region_count
     );
@@ -144,6 +147,7 @@ h2 { margin: 22px 0 12px 0; font-size: 1.05rem; color: #d1d6e0; }\n\
         "No kept photos.",
         &kept_items,
         &dup_lookup,
+        &burst_lookup,
         options,
     );
     render_section(
@@ -152,6 +156,7 @@ h2 { margin: 22px 0 12px 0; font-size: 1.05rem; color: #d1d6e0; }\n\
         "No rejected photos.",
         &rejected_items,
         &dup_lookup,
+        &burst_lookup,
         options,
     );
 
@@ -193,6 +198,7 @@ fn render_section(
     empty_message: &str,
     items: &[&EvaluatedPhoto],
     dup_lookup: &HashMap<&Path, usize>,
+    burst_lookup: &HashMap<&Path, usize>,
     options: &ViewerOptions,
 ) {
     let _ = writeln!(out, "  <section>");
@@ -207,7 +213,7 @@ fn render_section(
     } else {
         out.push_str("    <div class=\"grid\">\n");
         for item in items {
-            render_card(out, item, dup_lookup, options);
+            render_card(out, item, dup_lookup, burst_lookup, options);
         }
         out.push_str("    </div>\n");
     }
@@ -219,6 +225,7 @@ fn render_card(
     out: &mut String,
     item: &EvaluatedPhoto,
     dup_lookup: &HashMap<&Path, usize>,
+    burst_lookup: &HashMap<&Path, usize>,
     options: &ViewerOptions,
 ) {
     let cand = &item.candidate;
@@ -284,6 +291,13 @@ fn render_card(
         );
     }
 
+    if let Some(burst_id) = burst_lookup.get(cand.path.as_path()) {
+        let _ = writeln!(
+            out,
+            "        <p class=\"meta\">Burst group: #{burst_id}</p>"
+        );
+    }
+
     if let Some(focus) = cand.focus_score {
         let _ = writeln!(
             out,
@@ -343,13 +357,24 @@ fn build_duplicate_lookup(report: &SelectionReport) -> HashMap<&Path, usize> {
     map
 }
 
+fn build_burst_lookup(report: &SelectionReport) -> HashMap<&Path, usize> {
+    let mut map = HashMap::new();
+    for (idx, group) in report.burst_groups.iter().enumerate() {
+        let group_id = idx + 1;
+        for path in &group.paths {
+            map.insert(path.as_path(), group_id);
+        }
+    }
+    map
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::focus::FocusScore;
     use crate::model::{
-        DuplicateGroup, EmbeddedJpegPreviewInfo, EvaluatedPhoto, FaceRegion, PhotoCandidate,
-        RejectionReason, XmpSummary,
+        BurstGroup, DuplicateGroup, EmbeddedJpegPreviewInfo, EvaluatedPhoto, FaceRegion,
+        PhotoCandidate, RejectionReason, XmpSummary,
     };
     use std::path::PathBuf;
 
@@ -379,12 +404,15 @@ mod tests {
             rejected: 0,
             duplicate_group_count: 0,
             duplicate_groups: Vec::new(),
+            burst_group_count: 0,
+            burst_groups: Vec::new(),
             items: Vec::new(),
         };
 
         let html = render_selection_html(&report);
         assert!(html.starts_with("<!DOCTYPE html>"));
         assert!(html.contains("Scanned: 0"));
+        assert!(html.contains("Burst groups: 0"));
         assert!(html.contains("With focus: 0"));
         assert!(html.contains("Face regions: 0"));
         assert!(html.contains("Keep (0)"));
@@ -446,6 +474,13 @@ mod tests {
                 preview_len: 512,
                 paths: vec![kept_first.path.clone(), rejected_first.path.clone()],
             }],
+            burst_group_count: 1,
+            burst_groups: vec![BurstGroup {
+                directory: PathBuf::from(""),
+                prefix: String::from("kept_"),
+                numbers: vec![1, 2],
+                paths: vec![kept_second.path.clone()],
+            }],
             items: vec![
                 EvaluatedPhoto {
                     candidate: rejected_first,
@@ -469,6 +504,8 @@ mod tests {
         assert!(html.contains("Kept: 2"));
         assert!(html.contains("Rejected: 1"));
         assert!(html.contains("Duplicate groups: 1"));
+        assert!(html.contains("Burst groups: 1"));
+        assert!(html.contains("Burst group: #1"));
         assert!(html.contains("With focus: 1"));
         assert!(html.contains("Face regions: 2"));
 
