@@ -1,4 +1,5 @@
 use crate::model::{normalize_extension, PhotoCandidate};
+use crate::raw_meta::{extract_raw_metadata_from_file, is_raw_extension};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -80,11 +81,24 @@ fn collect_entries(
                 .and_then(|ext| ext.to_str())
                 .map(normalize_extension);
 
+            let byte_size = metadata.len();
+            let (embedded_preview, embedded_xmp) =
+                if byte_size > 0 && extension.as_deref().is_some_and(is_raw_extension) {
+                    match extract_raw_metadata_from_file(&path) {
+                        Ok(raw) => (raw.jpeg_preview.map(|p| p.summary()), raw.xmp),
+                        Err(_) => (None, None),
+                    }
+                } else {
+                    (None, None)
+                };
+
             candidates.push(PhotoCandidate {
                 path,
                 file_name,
                 extension,
-                byte_size: metadata.len(),
+                byte_size,
+                embedded_preview,
+                embedded_xmp,
             });
         }
     }

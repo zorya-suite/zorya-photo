@@ -1,12 +1,18 @@
 pub mod model;
+pub mod raw_meta;
 pub mod scanner;
 pub mod selector;
 
 use std::path::Path;
 
 pub use model::{
-    normalize_extension, EvaluatedPhoto, PhotoCandidate, RejectionReason, SelectionCriteria,
-    SelectionDecision, SelectionReport, DEFAULT_ALLOWED_EXTENSIONS,
+    normalize_extension, EmbeddedJpegPreviewInfo, EvaluatedPhoto, PhotoCandidate, RejectionReason,
+    SelectionCriteria, SelectionDecision, SelectionReport, DEFAULT_ALLOWED_EXTENSIONS,
+};
+pub use raw_meta::{
+    extract_embedded_jpeg_preview, extract_embedded_xmp, extract_raw_metadata_from_bytes,
+    extract_raw_metadata_from_file, is_raw_extension, EmbeddedJpegPreview, RawMetadata,
+    RAW_EXTENSIONS,
 };
 pub use scanner::{scan_directory, ScanError};
 pub use selector::{evaluate_candidate, evaluate_candidates};

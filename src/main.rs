@@ -70,19 +70,33 @@ fn print_human_report(report: &SelectionReport) {
 
     for item in &report.items {
         let path_display = item.candidate.path.display();
+        let mut extras = Vec::new();
+        if let Some(preview) = item.candidate.embedded_preview {
+            extras.push(format!("preview: {} bytes", preview.byte_len));
+        }
+        if let Some(xmp) = item.candidate.embedded_xmp.as_deref() {
+            extras.push(format!("xmp: {} bytes", xmp.len()));
+        }
+        let extra_suffix = if extras.is_empty() {
+            String::new()
+        } else {
+            format!(" [{}]", extras.join(", "))
+        };
+
         match &item.decision {
             SelectionDecision::Keep => {
                 println!(
-                    "  [KEEP]   {} ({} bytes)",
-                    path_display, item.candidate.byte_size
+                    "  [KEEP]   {} ({} bytes){}",
+                    path_display, item.candidate.byte_size, extra_suffix
                 );
             }
             SelectionDecision::Reject(reasons) => {
                 let reason_text: Vec<String> = reasons.iter().map(ToString::to_string).collect();
                 println!(
-                    "  [REJECT] {} ({} bytes) -> {}",
+                    "  [REJECT] {} ({} bytes){} -> {}",
                     path_display,
                     item.candidate.byte_size,
+                    extra_suffix,
                     reason_text.join(", ")
                 );
             }

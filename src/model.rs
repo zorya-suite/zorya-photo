@@ -12,13 +12,28 @@ pub fn normalize_extension(ext: &str) -> String {
     ext.trim_start_matches('.').to_ascii_lowercase()
 }
 
-/// Metadata-only representation of a candidate file discovered on disk.
+/// Lightweight summary metadata for an embedded JPEG preview detected in a RAW file.
+///
+/// Raw binary preview bytes are omitted from serialized reports and exposed via
+/// the library functions in [`crate::raw_meta`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct EmbeddedJpegPreviewInfo {
+    pub offset: usize,
+    pub byte_len: usize,
+}
+
+/// Metadata-only representation of a candidate file discovered on disk,
+/// optionally enriched with read-only RAW preview summary and embedded XMP.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PhotoCandidate {
     pub path: PathBuf,
     pub file_name: String,
     pub extension: Option<String>,
     pub byte_size: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub embedded_preview: Option<EmbeddedJpegPreviewInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub embedded_xmp: Option<String>,
 }
 
 impl PhotoCandidate {
@@ -126,6 +141,8 @@ mod tests {
             file_name,
             extension: ext.map(normalize_extension),
             byte_size: 1024,
+            embedded_preview: None,
+            embedded_xmp: None,
         }
     }
 

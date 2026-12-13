@@ -76,6 +76,8 @@ mod tests {
             file_name: name.to_string(),
             extension: ext.map(str::to_string),
             byte_size,
+            embedded_preview: None,
+            embedded_xmp: None,
         }
     }
 
