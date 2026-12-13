@@ -47,7 +47,11 @@ impl XmpSummary {
 }
 
 /// Metadata-only representation of a candidate file discovered on disk,
-/// optionally enriched with read-only RAW preview summary, raw XMP, and parsed XMP summary.
+/// optionally enriched with read-only RAW preview summary, embedded XMP,
+/// and matching `<stem>.xmp` sidecar XMP.
+///
+/// Embedded XMP (`embedded_xmp`, `xmp_summary`) and sidecar XMP (`sidecar_xmp`,
+/// `sidecar_xmp_summary`) are stored separately so neither silently overwrites the other.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PhotoCandidate {
     pub path: PathBuf,
@@ -60,6 +64,10 @@ pub struct PhotoCandidate {
     pub embedded_xmp: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub xmp_summary: Option<XmpSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sidecar_xmp: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sidecar_xmp_summary: Option<XmpSummary>,
 }
 
 impl PhotoCandidate {
@@ -74,6 +82,19 @@ impl PhotoCandidate {
         allowed_extensions
             .iter()
             .any(|allowed| normalize_extension(allowed) == normalized_candidate)
+    }
+
+    /// Returns the effective XMP summary according to explicit precedence:
+    ///
+    /// 1. `sidecar_xmp_summary` (from a matching `<stem>.xmp` sidecar file) takes precedence
+    ///    because external sidecars represent non-destructive user/editor overrides.
+    /// 2. `xmp_summary` (from XMP embedded inside the RAW file) is used as fallback when no
+    ///    valid sidecar summary is present.
+    #[must_use]
+    pub fn effective_xmp_summary(&self) -> Option<&XmpSummary> {
+        self.sidecar_xmp_summary
+            .as_ref()
+            .or(self.xmp_summary.as_ref())
     }
 }
 
@@ -170,6 +191,8 @@ mod tests {
             embedded_preview: None,
             embedded_xmp: None,
             xmp_summary: None,
+            sidecar_xmp: None,
+            sidecar_xmp_summary: None,
         }
     }
 
@@ -209,5 +232,30 @@ mod tests {
         assert_eq!(normalize_extension(".CR3"), "cr3");
         assert_eq!(normalize_extension("JPEG"), "jpeg");
         assert_eq!(normalize_extension("..png"), "png");
+    }
+
+    #[test]
+    fn effective_xmp_summary_prefers_sidecar_over_embedded() {
+        let embedded = XmpSummary {
+            rating: Some(2),
+            label: Some(String::from("Yellow")),
+            ..XmpSummary::default()
+        };
+        let sidecar = XmpSummary {
+            rating: Some(5),
+            label: Some(String::from("Green")),
+            ..XmpSummary::default()
+        };
+
+        let mut candidate = candidate_with_ext(Some("cr3"));
+        assert_eq!(candidate.effective_xmp_summary(), None);
+
+        candidate.xmp_summary = Some(embedded.clone());
+        assert_eq!(candidate.effective_xmp_summary(), Some(&embedded));
+
+        candidate.sidecar_xmp_summary = Some(sidecar.clone());
+        assert_eq!(candidate.effective_xmp_summary(), Some(&sidecar));
+        // Embedded summary remains intact and is not overwritten.
+        assert_eq!(candidate.xmp_summary.as_ref(), Some(&embedded));
     }
 }

@@ -1,5 +1,7 @@
 use crate::model::{normalize_extension, PhotoCandidate};
-use crate::raw_meta::{extract_raw_metadata_from_file, is_raw_extension};
+use crate::raw_meta::{
+    extract_raw_metadata_from_file, extract_sidecar_xmp_for_raw, is_raw_extension,
+};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -82,19 +84,28 @@ fn collect_entries(
                 .map(normalize_extension);
 
             let byte_size = metadata.len();
-            let (embedded_preview, embedded_xmp, xmp_summary) =
-                if byte_size > 0 && extension.as_deref().is_some_and(is_raw_extension) {
-                    match extract_raw_metadata_from_file(&path) {
-                        Ok(raw) => (
-                            raw.jpeg_preview.map(|p| p.summary()),
-                            raw.xmp,
-                            raw.xmp_summary,
-                        ),
-                        Err(_) => (None, None, None),
-                    }
-                } else {
-                    (None, None, None)
-                };
+            let is_non_empty_raw =
+                byte_size > 0 && extension.as_deref().is_some_and(is_raw_extension);
+
+            let (embedded_preview, embedded_xmp, xmp_summary) = if is_non_empty_raw {
+                match extract_raw_metadata_from_file(&path) {
+                    Ok(raw) => (
+                        raw.jpeg_preview.map(|p| p.summary()),
+                        raw.xmp,
+                        raw.xmp_summary,
+                    ),
+                    Err(_) => (None, None, None),
+                }
+            } else {
+                (None, None, None)
+            };
+
+            let (sidecar_xmp, sidecar_xmp_summary) = if is_non_empty_raw {
+                let sidecar = extract_sidecar_xmp_for_raw(&path);
+                (sidecar.xmp, sidecar.summary)
+            } else {
+                (None, None)
+            };
 
             candidates.push(PhotoCandidate {
                 path,
@@ -104,6 +115,8 @@ fn collect_entries(
                 embedded_preview,
                 embedded_xmp,
                 xmp_summary,
+                sidecar_xmp,
+                sidecar_xmp_summary,
             });
         }
     }

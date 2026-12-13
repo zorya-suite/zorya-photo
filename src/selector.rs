@@ -79,6 +79,8 @@ mod tests {
             embedded_preview: None,
             embedded_xmp: None,
             xmp_summary: None,
+            sidecar_xmp: None,
+            sidecar_xmp_summary: None,
         }
     }
 

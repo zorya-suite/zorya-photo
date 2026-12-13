@@ -77,7 +77,10 @@ fn print_human_report(report: &SelectionReport) {
         if let Some(xmp) = item.candidate.embedded_xmp.as_deref() {
             extras.push(format!("xmp: {} bytes", xmp.len()));
         }
-        if let Some(summary) = item.candidate.xmp_summary.as_ref() {
+        if let Some(sidecar) = item.candidate.sidecar_xmp.as_deref() {
+            extras.push(format!("sidecar_xmp: {} bytes", sidecar.len()));
+        }
+        if let Some(summary) = item.candidate.effective_xmp_summary() {
             if let Some(rating) = summary.rating {
                 extras.push(format!("rating: {rating}"));
             }

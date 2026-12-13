@@ -49,11 +49,90 @@ pub struct RawMetadata {
     pub xmp_summary: Option<XmpSummary>,
 }
 
+/// Read-only metadata loaded from a matching `<stem>.xmp` sidecar file.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SidecarXmpMetadata {
+    pub path: Option<std::path::PathBuf>,
+    pub xmp: Option<String>,
+    pub summary: Option<XmpSummary>,
+}
+
 /// Returns `true` if `ext` matches a known RAW file extension (case-insensitive).
 #[must_use]
 pub fn is_raw_extension(ext: &str) -> bool {
     let normalized = normalize_extension(ext);
     RAW_EXTENSIONS.contains(&normalized.as_str())
+}
+
+/// Locates a matching `<stem>.xmp` sidecar file in the same directory as `raw_path`,
+/// using exact `<stem>.xmp` first and falling back to case-insensitive stem and `.xmp`
+/// extension matching.
+#[must_use]
+pub fn find_sidecar_xmp_path(raw_path: &Path) -> Option<std::path::PathBuf> {
+    let stem = raw_path.file_stem()?.to_str()?;
+    let parent = raw_path.parent()?;
+
+    let exact = raw_path.with_extension("xmp");
+    if exact.is_file() {
+        return Some(exact);
+    }
+
+    let entries = std::fs::read_dir(parent).ok()?;
+    let target_stem = stem.to_ascii_lowercase();
+    let mut matches: Vec<std::path::PathBuf> = entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let candidate = entry.path();
+            if !candidate.is_file() {
+                return None;
+            }
+            let cand_ext = candidate.extension()?.to_str()?;
+            if normalize_extension(cand_ext) != "xmp" {
+                return None;
+            }
+            let cand_stem = candidate.file_stem()?.to_str()?;
+            if cand_stem.to_ascii_lowercase() == target_stem {
+                Some(candidate)
+            } else {
+                None
+            }
+        })
+        .collect();
+
+    matches.sort();
+    matches.into_iter().next()
+}
+
+/// Loads and parses a matching `<stem>.xmp` sidecar file strictly read-only (`File::open`).
+///
+/// Returns empty `SidecarXmpMetadata` (`None` fields) if no sidecar exists, or if it is
+/// empty, unreadable, or invalid UTF-8.
+#[must_use]
+pub fn extract_sidecar_xmp_for_raw(raw_path: &Path) -> SidecarXmpMetadata {
+    let Some(sidecar_path) = find_sidecar_xmp_path(raw_path) else {
+        return SidecarXmpMetadata::default();
+    };
+
+    let Ok(mut file) = File::open(&sidecar_path) else {
+        return SidecarXmpMetadata::default();
+    };
+    let mut bytes = Vec::new();
+    if file.read_to_end(&mut bytes).is_err() {
+        return SidecarXmpMetadata::default();
+    }
+    let Ok(text) = String::from_utf8(bytes) else {
+        return SidecarXmpMetadata::default();
+    };
+    if text.trim().is_empty() {
+        return SidecarXmpMetadata::default();
+    }
+
+    let summary = parse_xmp_summary(&text);
+    SidecarXmpMetadata {
+        path: Some(sidecar_path),
+        xmp: Some(text),
+        summary,
+    }
 }
 
 /// Extracts an embedded JPEG preview and embedded XMP packet from a file opened strictly read-only.
@@ -630,5 +709,79 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn loads_matching_sidecar_xmp_case_insensitively_and_read_only() {
+        let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "zorya_photo_sidecar_unit_{}_{}",
+            std::process::id(),
+            seq
+        ));
+        fs::create_dir_all(&dir).expect("create temp dir");
+
+        let raw_path = dir.join("IMG_1234.CR3");
+        let sidecar_path = dir.join("img_1234.XMP");
+        let raw_bytes = b"synthetic-cr3-bytes";
+        let sidecar_bytes =
+            br#"<x:xmpmeta><rdf:Description xmp:Rating="5" xmp:Label="Purple"/></x:xmpmeta>"#;
+
+        fs::write(&raw_path, raw_bytes).expect("write synthetic raw");
+        fs::write(&sidecar_path, sidecar_bytes).expect("write synthetic sidecar");
+
+        let sidecar = extract_sidecar_xmp_for_raw(&raw_path);
+        assert_eq!(sidecar.path.as_deref(), Some(sidecar_path.as_path()));
+        assert_eq!(
+            sidecar.xmp.as_deref(),
+            Some(std::str::from_utf8(sidecar_bytes).expect("valid utf8"))
+        );
+        let summary = sidecar.summary.expect("expected parsed sidecar summary");
+        assert_eq!(summary.rating, Some(5));
+        assert_eq!(summary.label.as_deref(), Some("Purple"));
+
+        assert_eq!(fs::read(&raw_path).expect("re-read raw"), raw_bytes);
+        assert_eq!(
+            fs::read(&sidecar_path).expect("re-read sidecar"),
+            sidecar_bytes
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn handles_missing_empty_and_invalid_utf8_sidecar_gracefully() {
+        let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "zorya_photo_sidecar_bad_{}_{}",
+            std::process::id(),
+            seq
+        ));
+        fs::create_dir_all(&dir).expect("create temp dir");
+
+        let missing_raw = dir.join("missing.dng");
+        fs::write(&missing_raw, b"raw").expect("write raw");
+        assert_eq!(
+            extract_sidecar_xmp_for_raw(&missing_raw),
+            SidecarXmpMetadata::default()
+        );
+
+        let empty_raw = dir.join("empty.dng");
+        fs::write(&empty_raw, b"raw").expect("write raw");
+        fs::write(dir.join("empty.xmp"), b"   \n  ").expect("write empty xmp");
+        assert_eq!(
+            extract_sidecar_xmp_for_raw(&empty_raw),
+            SidecarXmpMetadata::default()
+        );
+
+        let bad_utf8_raw = dir.join("bad_utf8.dng");
+        fs::write(&bad_utf8_raw, b"raw").expect("write raw");
+        fs::write(dir.join("bad_utf8.xmp"), [0xFF_u8, 0xFE, 0xFD]).expect("write invalid utf8");
+        assert_eq!(
+            extract_sidecar_xmp_for_raw(&bad_utf8_raw),
+            SidecarXmpMetadata::default()
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
