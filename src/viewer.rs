@@ -58,6 +58,11 @@ pub fn render_selection_html_with_options(
         .iter()
         .filter_map(|item| item.candidate.face_regions.as_ref().map(Vec::len))
         .sum();
+    let favorites_count = report
+        .items
+        .iter()
+        .filter(|item| item.candidate.favorite)
+        .count();
 
     let mut kept_items = Vec::new();
     let mut rejected_items = Vec::new();
@@ -85,17 +90,20 @@ h2 { margin: 22px 0 12px 0; font-size: 1.05rem; color: #d1d6e0; }\n\
 .stat { background: #171b22; border: 1px solid #262b36; border-radius: 6px; padding: 6px 10px; color: #b4bac6; }\n\
 .controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }\n\
 .controls input, .controls select { background: #171b22; color: #e6e8ec; border: 1px solid #323948; border-radius: 6px; padding: 6px 10px; font-size: 0.9rem; }\n\
-.controls input { min-width: 220px; flex: 1 1 240px; max-width: 360px; }\n\
+.controls input[type=\"search\"] { min-width: 220px; flex: 1 1 240px; max-width: 360px; }\n\
+.fav-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 0.9rem; color: #e6e8ec; cursor: pointer; }\n\
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 16px; }\n\
 .card { background: #171b22; border: 1px solid #262b36; border-radius: 8px; padding: 14px; display: flex; flex-direction: column; gap: 8px; }\n\
 .card.is-hidden { display: none; }\n\
 .thumb-wrap { height: 160px; background: #101318; border-radius: 6px; display: flex; align-items: center; justify-content: center; overflow: hidden; color: #7c8596; font-size: 0.85rem; }\n\
 .thumb-wrap img { max-width: 100%; max-height: 100%; object-fit: contain; }\n\
 .row { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }\n\
+.badges { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }\n\
 .fname { font-weight: 600; word-break: break-all; }\n\
 .badge { font-size: 0.75rem; font-weight: 700; padding: 2px 8px; border-radius: 999px; letter-spacing: 0.02em; }\n\
 .keep { background: #163b29; color: #6ee7b7; border: 1px solid #225c40; }\n\
 .reject { background: #3f1920; color: #fda4af; border: 1px solid #6b2935; }\n\
+.badge-fav { background: #3b2f13; color: #fcd34d; border: 1px solid #785a1a; }\n\
 .meta { font-size: 0.82rem; color: #b4bac6; margin: 0; }\n\
 .empty { padding: 24px; text-align: center; color: #8c95a6; border: 1px dashed #2d3340; border-radius: 8px; }\n\
 @media print {\n\
@@ -127,6 +135,13 @@ h2 { margin: 22px 0 12px 0; font-size: 1.05rem; color: #d1d6e0; }\n\
         face_region_count
     );
 
+    if favorites_count > 0 {
+        let _ = writeln!(
+            out,
+            "    <span class=\"stat\">Favorites: {favorites_count}</span>"
+        );
+    }
+
     out.push_str(
         "  </div>\n\
   <div class=\"controls\">\n\
@@ -137,6 +152,7 @@ h2 { margin: 22px 0 12px 0; font-size: 1.05rem; color: #d1d6e0; }\n\
       <option value=\"keep\">Keep</option>\n\
       <option value=\"reject\">Reject</option>\n\
     </select>\n\
+    <label class=\"fav-toggle\"><input id=\"favorites-only\" type=\"checkbox\"> Favorites only</label>\n\
   </div>\n\
 </header>\n<main>\n",
     );
@@ -166,16 +182,19 @@ h2 { margin: 22px 0 12px 0; font-size: 1.05rem; color: #d1d6e0; }\n\
 (function () {\n\
   var search = document.getElementById('search-input');\n\
   var select = document.getElementById('decision-filter');\n\
+  var favOnly = document.getElementById('favorites-only');\n\
   var cards = document.querySelectorAll('.card');\n\
   function applyFilters() {\n\
     var q = (search && search.value ? search.value : '').toLowerCase();\n\
     var d = select && select.value ? select.value : 'all';\n\
+    var f = !!(favOnly && favOnly.checked);\n\
     for (var i = 0; i < cards.length; i++) {\n\
       var card = cards[i];\n\
       var matchDecision = d === 'all' || card.getAttribute('data-decision') === d;\n\
       var hay = card.getAttribute('data-search') || '';\n\
       var matchSearch = q === '' || hay.indexOf(q) !== -1;\n\
-      if (matchDecision && matchSearch) {\n\
+      var matchFav = !f || card.getAttribute('data-favorite') === 'true';\n\
+      if (matchDecision && matchSearch && matchFav) {\n\
         card.classList.remove('is-hidden');\n\
       } else {\n\
         card.classList.add('is-hidden');\n\
@@ -184,6 +203,7 @@ h2 { margin: 22px 0 12px 0; font-size: 1.05rem; color: #d1d6e0; }\n\
   }\n\
   if (search) { search.addEventListener('input', applyFilters); }\n\
   if (select) { select.addEventListener('change', applyFilters); }\n\
+  if (favOnly) { favOnly.addEventListener('change', applyFilters); }\n\
 })();\n\
 </script>\n\
 </body>\n</html>\n",
@@ -237,9 +257,11 @@ fn render_card(
         "reject"
     };
 
+    let fav_attr = if cand.favorite { "true" } else { "false" };
+
     let _ = writeln!(
         out,
-        "      <article class=\"card\" data-decision=\"{decision_attr}\" data-search=\"{escaped_search}\">"
+        "      <article class=\"card\" data-decision=\"{decision_attr}\" data-search=\"{escaped_search}\" data-favorite=\"{fav_attr}\">"
     );
     out.push_str("        <div class=\"thumb-wrap\">");
     if options.include_preview_thumbnails && cand.embedded_preview.is_some() {
@@ -269,10 +291,15 @@ fn render_card(
             ("reject", "REJECT", Some(joined.join(", ")))
         }
     };
+    let fav_badge = if cand.favorite {
+        "<span class=\"badge badge-fav\">★ Favorito</span>"
+    } else {
+        ""
+    };
 
     let _ = writeln!(
         out,
-        "        <div class=\"row\"><span class=\"fname\">{escaped_name}</span><span class=\"badge {badge_class}\">{badge_label}</span></div>"
+        "        <div class=\"row\"><span class=\"fname\">{escaped_name}</span><span class=\"badges\">{fav_badge}<span class=\"badge {badge_class}\">{badge_label}</span></span></div>"
     );
     let _ = writeln!(
         out,
@@ -282,6 +309,19 @@ fn render_card(
 
     if let Some(reasons) = reasons_html {
         let _ = writeln!(out, "        <p class=\"meta\">Reasons: {reasons}</p>");
+    }
+
+    if !item.overridden_rejection_reasons.is_empty() {
+        let joined: Vec<String> = item
+            .overridden_rejection_reasons
+            .iter()
+            .map(|r| escape_html(&r.to_string()))
+            .collect();
+        let _ = writeln!(
+            out,
+            "        <p class=\"meta\">Overridden reasons: {}</p>",
+            joined.join(", ")
+        );
     }
 
     if let Some(group_id) = dup_lookup.get(cand.path.as_path()) {
@@ -565,5 +605,66 @@ mod tests {
             },
         );
         assert!(html_with_thumbs.contains("<img src=\"script&gt;_preview.jpg\""));
+    }
+
+    #[test]
+    fn renders_favorite_badge_summary_count_and_favorites_only_filter() {
+        let mut fav_override = sample_candidate("fav_override.txt");
+        fav_override.favorite = true;
+
+        let non_fav = sample_candidate("regular.cr3");
+
+        let report_without_favs = SelectionReport {
+            total_scanned: 1,
+            kept: 1,
+            rejected: 0,
+            duplicate_group_count: 0,
+            duplicate_groups: Vec::new(),
+            burst_group_count: 0,
+            burst_groups: Vec::new(),
+            favorites: None,
+            selection_xmp_write: None,
+            items: vec![EvaluatedPhoto {
+                candidate: non_fav.clone(),
+                decision: SelectionDecision::Keep,
+                overridden_rejection_reasons: Vec::new(),
+            }],
+        };
+        let html_no_fav = render_selection_html(&report_without_favs);
+        assert!(!html_no_fav.contains("★ Favorito"));
+        assert!(!html_no_fav.contains("Favorites:"));
+        assert!(html_no_fav.contains("data-favorite=\"false\""));
+
+        let report_with_fav = SelectionReport {
+            total_scanned: 2,
+            kept: 2,
+            rejected: 0,
+            duplicate_group_count: 0,
+            duplicate_groups: Vec::new(),
+            burst_group_count: 0,
+            burst_groups: Vec::new(),
+            favorites: None,
+            selection_xmp_write: None,
+            items: vec![
+                EvaluatedPhoto {
+                    candidate: fav_override,
+                    decision: SelectionDecision::Keep,
+                    overridden_rejection_reasons: vec![RejectionReason::UnsupportedExtension],
+                },
+                EvaluatedPhoto {
+                    candidate: non_fav,
+                    decision: SelectionDecision::Keep,
+                    overridden_rejection_reasons: Vec::new(),
+                },
+            ],
+        };
+        let html = render_selection_html(&report_with_fav);
+        assert!(html.contains("<span class=\"stat\">Favorites: 1</span>"));
+        assert!(html.contains("<span class=\"badge badge-fav\">★ Favorito</span>"));
+        assert!(html.contains("data-favorite=\"true\""));
+        assert!(html.contains("data-favorite=\"false\""));
+        assert!(html.contains("Overridden reasons: unsupported extension"));
+        assert!(html.contains("id=\"favorites-only\""));
+        assert!(html.contains("card.getAttribute('data-favorite') === 'true'"));
     }
 }

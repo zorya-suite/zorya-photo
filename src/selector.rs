@@ -592,6 +592,71 @@ pub fn apply_favorites(report: &mut SelectionReport, entries: &[String]) -> Favo
     summary
 }
 
+/// Deterministic report sorting modes applied after evaluation, favorites, and grouping.
+///
+/// [`BurstGroup`] and [`DuplicateGroup`] contents remain as computed prior to sorting.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SortMode {
+    #[default]
+    None,
+    Name,
+    Focus,
+    Rating,
+    Datetime,
+    FavoritesFirst,
+}
+
+/// Sorts `report.items` deterministically according to `mode`, using ascending `path`
+/// as the final tie-breaker (except [`SortMode::None`], which preserves existing order).
+///
+/// Does not modify selection decisions, counts, [`BurstGroup`]s, or [`DuplicateGroup`]s.
+pub fn apply_sort(report: &mut SelectionReport, mode: SortMode) {
+    use std::cmp::Ordering;
+
+    if mode == SortMode::None {
+        return;
+    }
+
+    report.items.sort_by(|a, b| {
+        let primary = match mode {
+            SortMode::None => Ordering::Equal,
+            SortMode::Name => a.candidate.file_name.cmp(&b.candidate.file_name),
+            SortMode::Focus => match (a.candidate.focus_score, b.candidate.focus_score) {
+                (Some(fa), Some(fb)) => fb.score.total_cmp(&fa.score),
+                (Some(_), None) => Ordering::Less,
+                (None, Some(_)) => Ordering::Greater,
+                (None, None) => Ordering::Equal,
+            },
+            SortMode::Rating => {
+                let ra = a.candidate.effective_xmp_summary().and_then(|s| s.rating);
+                let rb = b.candidate.effective_xmp_summary().and_then(|s| s.rating);
+                match (ra, rb) {
+                    (Some(va), Some(vb)) => vb.cmp(&va),
+                    (Some(_), None) => Ordering::Less,
+                    (None, Some(_)) => Ordering::Greater,
+                    (None, None) => Ordering::Equal,
+                }
+            }
+            SortMode::Datetime => match (
+                a.candidate.exif_datetime_original.as_deref(),
+                b.candidate.exif_datetime_original.as_deref(),
+            ) {
+                (Some(da), Some(db)) => da.cmp(db),
+                (Some(_), None) => Ordering::Less,
+                (None, Some(_)) => Ordering::Greater,
+                (None, None) => Ordering::Equal,
+            },
+            SortMode::FavoritesFirst => b
+                .candidate
+                .favorite
+                .cmp(&a.candidate.favorite)
+                .then_with(|| a.candidate.file_name.cmp(&b.candidate.file_name)),
+        };
+
+        primary.then_with(|| a.candidate.path.cmp(&b.candidate.path))
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1135,5 +1200,143 @@ mod tests {
         let missing = PathBuf::from("/tmp/zorya_photo_definitely_missing_favorites_12345.txt");
         let err = load_favorites_file(&missing).expect_err("missing favorites file must fail");
         assert!(matches!(err, FavoritesError::Io { path, .. } if path == missing));
+    }
+
+    #[test]
+    fn apply_sort_orders_all_modes_deterministically_with_none_last_and_path_tiebreak() {
+        use crate::focus::FocusScore;
+        use crate::model::XmpSummary;
+
+        let mut c1 = make_candidate("b_same.cr3", Some("cr3"), 1024);
+        c1.path = PathBuf::from("dir_z/b_same.cr3");
+        c1.focus_score = Some(FocusScore {
+            score: 10.0,
+            width: 10,
+            height: 10,
+        });
+        c1.xmp_summary = Some(XmpSummary {
+            rating: Some(3),
+            ..XmpSummary::default()
+        });
+        c1.exif_datetime_original = Some(String::from("2026:05:01 12:00:05"));
+
+        let mut c2 = make_candidate("a_first.cr3", Some("cr3"), 1024);
+        c2.path = PathBuf::from("dir_m/a_first.cr3");
+        c2.focus_score = Some(FocusScore {
+            score: 99.5,
+            width: 10,
+            height: 10,
+        });
+        c2.xmp_summary = Some(XmpSummary {
+            rating: Some(5),
+            ..XmpSummary::default()
+        });
+        c2.exif_datetime_original = Some(String::from("2026:05:01 12:00:01"));
+        c2.favorite = true;
+
+        // Same file_name as c1 ("b_same.cr3"), earlier path ("dir_a/..."), all optional fields None.
+        let mut c3 = make_candidate("b_same.cr3", Some("cr3"), 1024);
+        c3.path = PathBuf::from("dir_a/b_same.cr3");
+        c3.favorite = true;
+
+        let mut c4 = make_candidate("c_mid.cr3", Some("cr3"), 1024);
+        c4.path = PathBuf::from("dir_b/c_mid.cr3");
+        c4.focus_score = Some(FocusScore {
+            score: 10.0,
+            width: 10,
+            height: 10,
+        });
+        c4.xmp_summary = Some(XmpSummary {
+            rating: Some(5),
+            ..XmpSummary::default()
+        });
+        c4.exif_datetime_original = Some(String::from("2026:05:01 12:00:01"));
+
+        let base = evaluate_candidates(&[c1, c2, c3, c4], &SelectionCriteria::default());
+
+        let paths = |rep: &SelectionReport| -> Vec<String> {
+            rep.items
+                .iter()
+                .map(|i| i.candidate.path.display().to_string())
+                .collect()
+        };
+
+        // 1. None preserves input order.
+        let mut r_none = base.clone();
+        apply_sort(&mut r_none, SortMode::None);
+        assert_eq!(
+            paths(&r_none),
+            vec![
+                "dir_z/b_same.cr3",
+                "dir_m/a_first.cr3",
+                "dir_a/b_same.cr3",
+                "dir_b/c_mid.cr3",
+            ]
+        );
+
+        // 2. Name asc + path asc tie-break (dir_a/b_same.cr3 before dir_z/b_same.cr3).
+        let mut r_name = base.clone();
+        apply_sort(&mut r_name, SortMode::Name);
+        assert_eq!(
+            paths(&r_name),
+            vec![
+                "dir_m/a_first.cr3",
+                "dir_a/b_same.cr3",
+                "dir_z/b_same.cr3",
+                "dir_b/c_mid.cr3",
+            ]
+        );
+
+        // 3. Focus desc, tie-break path asc, None last.
+        let mut r_focus = base.clone();
+        apply_sort(&mut r_focus, SortMode::Focus);
+        assert_eq!(
+            paths(&r_focus),
+            vec![
+                "dir_m/a_first.cr3", // 99.5
+                "dir_b/c_mid.cr3",   // 10.0, dir_b < dir_z
+                "dir_z/b_same.cr3",  // 10.0
+                "dir_a/b_same.cr3",  // None last
+            ]
+        );
+
+        // 4. Rating desc, tie-break path asc, None last.
+        let mut r_rating = base.clone();
+        apply_sort(&mut r_rating, SortMode::Rating);
+        assert_eq!(
+            paths(&r_rating),
+            vec![
+                "dir_b/c_mid.cr3",   // 5, dir_b < dir_m
+                "dir_m/a_first.cr3", // 5
+                "dir_z/b_same.cr3",  // 3
+                "dir_a/b_same.cr3",  // None last
+            ]
+        );
+
+        // 5. Datetime asc, tie-break path asc, None last.
+        let mut r_dt = base.clone();
+        apply_sort(&mut r_dt, SortMode::Datetime);
+        assert_eq!(
+            paths(&r_dt),
+            vec![
+                "dir_b/c_mid.cr3",   // 12:00:01, dir_b < dir_m
+                "dir_m/a_first.cr3", // 12:00:01
+                "dir_z/b_same.cr3",  // 12:00:05
+                "dir_a/b_same.cr3",  // None last
+            ]
+        );
+
+        // 6. FavoritesFirst: favorites first sorted by name asc, then non-favorites by name asc.
+        let mut r_fav = base;
+        apply_sort(&mut r_fav, SortMode::FavoritesFirst);
+        assert_eq!(
+            paths(&r_fav),
+            vec![
+                "dir_m/a_first.cr3", // fav, a_first
+                "dir_a/b_same.cr3",  // fav, b_same
+                "dir_z/b_same.cr3",  // non-fav, b_same
+                "dir_b/c_mid.cr3",   // non-fav, c_mid
+            ]
+        );
     }
 }

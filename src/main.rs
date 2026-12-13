@@ -1,13 +1,39 @@
-use clap::Parser;
+use clap::{Parser, ValueEnum};
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use zorya_photo::{
-    apply_favorites, extract_raw_metadata_from_file, load_favorites_file, plan_preview_export_path,
-    render_selection_html_with_options, scan_and_select, write_selection_csv,
-    write_selection_sidecars, SelectionCriteria, SelectionDecision, SelectionReport, ViewerOptions,
+    apply_favorites, apply_sort, extract_raw_metadata_from_file, load_favorites_file,
+    plan_preview_export_path, render_selection_html_with_options, scan_and_select,
+    write_selection_csv, write_selection_sidecars, SelectionCriteria, SelectionDecision,
+    SelectionReport, SortMode, ViewerOptions,
 };
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
+enum CliSortMode {
+    #[default]
+    None,
+    Name,
+    Focus,
+    Rating,
+    Datetime,
+    #[value(name = "favorites-first")]
+    FavoritesFirst,
+}
+
+impl From<CliSortMode> for SortMode {
+    fn from(mode: CliSortMode) -> Self {
+        match mode {
+            CliSortMode::None => Self::None,
+            CliSortMode::Name => Self::Name,
+            CliSortMode::Focus => Self::Focus,
+            CliSortMode::Rating => Self::Rating,
+            CliSortMode::Datetime => Self::Datetime,
+            CliSortMode::FavoritesFirst => Self::FavoritesFirst,
+        }
+    }
+}
 
 #[derive(Debug, Parser)]
 #[command(
@@ -70,6 +96,10 @@ struct Cli {
     /// Optional path to a UTF-8 favorites list (one filename/path per line) forcing matched rejects to Keep
     #[arg(long, value_name = "FILE")]
     favorites: Option<PathBuf>,
+
+    /// Sort order for the final report candidates (applied after favorites and burst grouping)
+    #[arg(long, value_enum, default_value_t = CliSortMode::None, value_name = "MODE")]
+    sort: CliSortMode,
 }
 
 #[derive(Debug, Default)]
@@ -119,6 +149,7 @@ fn main() -> ExitCode {
     if let Some(entries) = favorites_entries.as_deref() {
         let _ = apply_favorites(&mut report, entries);
     }
+    apply_sort(&mut report, cli.sort.into());
 
     if cli.write_selection_xmp {
         let xmp_summary = write_selection_sidecars(&report, cli.overwrite_selection_xmp);
