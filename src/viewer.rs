@@ -306,6 +306,14 @@ fn render_card(
         );
     }
 
+    if let Some(dt) = cand.exif_datetime_original.as_deref() {
+        let _ = writeln!(
+            out,
+            "        <p class=\"meta\">Captured: {}</p>",
+            escape_html(dt)
+        );
+    }
+
     if let Some(face_scores) = cand.face_focus_scores.as_ref() {
         let formatted: Vec<String> = face_scores
             .iter()
@@ -387,6 +395,7 @@ mod tests {
             embedded_preview: None,
             preview_hash: None,
             focus_score: None,
+            exif_datetime_original: None,
             face_regions: None,
             face_focus_scores: None,
             embedded_xmp: None,
@@ -478,6 +487,8 @@ mod tests {
             burst_groups: vec![BurstGroup {
                 directory: PathBuf::from(""),
                 prefix: String::from("kept_"),
+                start_timestamp: None,
+                end_timestamp: None,
                 numbers: vec![1, 2],
                 paths: vec![kept_second.path.clone()],
             }],

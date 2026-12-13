@@ -93,6 +93,7 @@ fn collect_entries(
                 embedded_preview,
                 preview_hash,
                 focus_score,
+                exif_datetime_original,
                 embedded_xmp,
                 xmp_summary,
                 preview_bytes,
@@ -102,14 +103,15 @@ fn collect_entries(
                         raw.jpeg_preview.as_ref().map(|p| p.summary()),
                         raw.preview_hash,
                         raw.focus_score,
+                        raw.exif_datetime_original,
                         raw.xmp,
                         raw.xmp_summary,
                         raw.jpeg_preview.map(|p| p.bytes),
                     ),
-                    Err(_) => (None, None, None, None, None, None),
+                    Err(_) => (None, None, None, None, None, None, None),
                 }
             } else {
-                (None, None, None, None, None, None)
+                (None, None, None, None, None, None, None)
             };
 
             let (sidecar_xmp, sidecar_xmp_summary) = if is_non_empty_raw {
@@ -156,6 +158,7 @@ fn collect_entries(
                 embedded_preview,
                 preview_hash,
                 focus_score,
+                exif_datetime_original,
                 face_regions,
                 face_focus_scores,
                 embedded_xmp,

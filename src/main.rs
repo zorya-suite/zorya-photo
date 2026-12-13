@@ -209,6 +209,9 @@ fn print_human_report(report: &SelectionReport) {
                 focus.score, focus.width, focus.height
             ));
         }
+        if let Some(dt) = item.candidate.exif_datetime_original.as_deref() {
+            extras.push(format!("exif_dt: {dt}"));
+        }
         if let Some(regions) = item.candidate.face_regions.as_ref() {
             extras.push(format!("faces: {}", regions.len()));
         }

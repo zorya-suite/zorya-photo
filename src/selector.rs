@@ -134,6 +134,9 @@ pub fn detect_duplicate_groups(candidates: &[PhotoCandidate]) -> Vec<DuplicateGr
         .collect()
 }
 
+/// Maximum consecutive EXIF capture gap (in seconds) chained into the same burst group.
+pub const BURST_TIMESTAMP_MAX_GAP_SECS: i64 = 2;
+
 /// Splits a file stem into `(non_empty_non_numeric_prefix, trailing_number)`.
 ///
 /// Returns `None` for non-numeric stems (`portrait`) or all-numeric stems (`1201`).
@@ -148,22 +151,100 @@ fn split_burst_stem(stem: &str) -> Option<(&str, u64)> {
     Some((trimmed, number))
 }
 
-/// Groups photo candidates in the same parent directory whose file stems share a
-/// non-numeric prefix followed by a trailing numeric sequence (e.g. `IMG_1201`,
-/// `IMG_1202`, `IMG_1203` -> prefix `IMG_`), with `>= 2` members.
+/// Parses an EXIF timestamp (`"YYYY:MM:DD HH:MM:SS"`) into deterministic epoch seconds.
+fn parse_exif_datetime_to_unix_secs(ts: &str) -> Option<i64> {
+    let trimmed = ts.trim();
+    if trimmed.len() < 19 {
+        return None;
+    }
+    let date_part = trimmed.get(0..10)?;
+    let sep = trimmed.as_bytes().get(10).copied()?;
+    if sep != b' ' && sep != b'T' {
+        return None;
+    }
+    let time_part = trimmed.get(11..19)?;
+
+    let date_sep1 = date_part.as_bytes().get(4).copied()?;
+    let date_sep2 = date_part.as_bytes().get(7).copied()?;
+    if !((date_sep1 == b':' && date_sep2 == b':') || (date_sep1 == b'-' && date_sep2 == b'-')) {
+        return None;
+    }
+    if time_part.as_bytes().get(2).copied()? != b':'
+        || time_part.as_bytes().get(5).copied()? != b':'
+    {
+        return None;
+    }
+
+    let year = date_part.get(0..4)?.parse::<i64>().ok()?;
+    let month = date_part.get(5..7)?.parse::<u32>().ok()?;
+    let day = date_part.get(8..10)?.parse::<u32>().ok()?;
+    let hour = time_part.get(0..2)?.parse::<i64>().ok()?;
+    let minute = time_part.get(3..5)?.parse::<i64>().ok()?;
+    let second = time_part.get(6..8)?.parse::<i64>().ok()?;
+
+    if year < 1970
+        || !(1..=12).contains(&month)
+        || !(0..=23).contains(&hour)
+        || !(0..=59).contains(&minute)
+        || !(0..=59).contains(&second)
+    {
+        return None;
+    }
+    let max_day = days_in_month(year, month);
+    if day == 0 || day > max_day {
+        return None;
+    }
+
+    let days = days_from_civil(year, month, day);
+    days.checked_mul(86_400)?
+        .checked_add(hour * 3_600 + minute * 60 + second)
+}
+
+fn is_leap_year(year: i64) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
+}
+
+fn days_in_month(year: i64, month: u32) -> u32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if is_leap_year(year) {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 0,
+    }
+}
+
+/// Howard Hinnant's civil-from-days formula returning days since 1970-01-01.
+fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
+    let m = i64::from(m);
+    let d = i64::from(d);
+    let y = y - i64::from(m <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// Groups photo candidates in the same parent directory into bursts (`>= 2` members):
+///
+/// 1. **EXIF timestamp proximity (preferred):** candidates with valid `exif_datetime_original`
+///    are sorted by capture time and chained when consecutive timestamps differ by
+///    `<= BURST_TIMESTAMP_MAX_GAP_SECS` (2 seconds), regardless of filename prefix.
+/// 2. **Filename-sequence fallback:** candidates without a valid EXIF timestamp fall back to
+///    grouping by shared non-numeric stem prefix + trailing numeric sequence (`IMG_1201`,
+///    `IMG_1202`).
 ///
 /// Only candidates with recognized photo extensions (`DEFAULT_ALLOWED_EXTENSIONS`) are
-/// considered so sidecar `.xmp` or `.txt` files never create false bursts with a single RAW.
-///
-/// Limitation: groups purely by filename sequence within a directory without inspecting EXIF
-/// capture timestamps (e.g. `DSC_0001` and `DSC_0002` in the same folder are grouped even if
-/// captured on different days). Report-only; does not alter `Keep`/`Reject` decisions.
-///
-/// Output is deterministic: groups sorted by `(directory, prefix)`, members sorted by
-/// `(number, path)`.
+/// considered. Report-only; does not alter `Keep`/`Reject` decisions.
 #[must_use]
 pub fn detect_burst_groups(candidates: &[PhotoCandidate]) -> Vec<BurstGroup> {
-    let mut buckets: BTreeMap<(PathBuf, String), Vec<(u64, PathBuf)>> = BTreeMap::new();
+    let mut by_dir: BTreeMap<PathBuf, Vec<&PhotoCandidate>> = BTreeMap::new();
 
     for candidate in candidates {
         let is_photo = candidate.extension.as_deref().is_some_and(|ext| {
@@ -172,42 +253,139 @@ pub fn detect_burst_groups(candidates: &[PhotoCandidate]) -> Vec<BurstGroup> {
         if !is_photo {
             continue;
         }
-
-        let Some(stem) = candidate.path.file_stem().and_then(|s| s.to_str()) else {
-            continue;
-        };
-        let Some((prefix, number)) = split_burst_stem(stem) else {
-            continue;
-        };
         let directory = candidate
             .path
             .parent()
             .unwrap_or_else(|| Path::new(""))
             .to_path_buf();
-
-        buckets
-            .entry((directory, prefix.to_string()))
-            .or_default()
-            .push((number, candidate.path.clone()));
+        by_dir.entry(directory).or_default().push(candidate);
     }
 
-    buckets
-        .into_iter()
-        .filter_map(|((directory, prefix), mut members)| {
+    let mut groups = Vec::new();
+
+    for (directory, dir_candidates) in by_dir {
+        let mut timestamped: Vec<(i64, &str, &PhotoCandidate)> = Vec::new();
+        let mut untimestamped: Vec<&PhotoCandidate> = Vec::new();
+
+        for cand in dir_candidates {
+            if let Some(raw_ts) = cand.exif_datetime_original.as_deref() {
+                if let Some(secs) = parse_exif_datetime_to_unix_secs(raw_ts) {
+                    timestamped.push((secs, raw_ts, cand));
+                    continue;
+                }
+            }
+            untimestamped.push(cand);
+        }
+
+        // 1. Timestamp proximity chaining (<= BURST_TIMESTAMP_MAX_GAP_SECS).
+        timestamped.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.2.path.cmp(&b.2.path)));
+        let mut chain: Vec<(i64, &str, &PhotoCandidate)> = Vec::new();
+        for item in timestamped {
+            if let Some(prev) = chain.last() {
+                if item.0 - prev.0 <= BURST_TIMESTAMP_MAX_GAP_SECS {
+                    chain.push(item);
+                } else {
+                    flush_timestamp_chain(&directory, &chain, &mut groups);
+                    chain.clear();
+                    chain.push(item);
+                }
+            } else {
+                chain.push(item);
+            }
+        }
+        flush_timestamp_chain(&directory, &chain, &mut groups);
+
+        // 2. Filename-sequence fallback for candidates without EXIF timestamps.
+        let mut by_prefix: BTreeMap<String, Vec<(u64, PathBuf)>> = BTreeMap::new();
+        for cand in untimestamped {
+            let Some(stem) = cand.path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let Some((prefix, number)) = split_burst_stem(stem) else {
+                continue;
+            };
+            by_prefix
+                .entry(prefix.to_string())
+                .or_default()
+                .push((number, cand.path.clone()));
+        }
+        for (prefix, mut members) in by_prefix {
             if members.len() < 2 {
-                return None;
+                continue;
             }
             members.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
             let numbers = members.iter().map(|(n, _)| *n).collect();
             let paths = members.into_iter().map(|(_, p)| p).collect();
-            Some(BurstGroup {
-                directory,
+            groups.push(BurstGroup {
+                directory: directory.clone(),
                 prefix,
+                start_timestamp: None,
+                end_timestamp: None,
                 numbers,
                 paths,
-            })
+            });
+        }
+    }
+
+    groups.sort_by(|a, b| {
+        a.directory
+            .cmp(&b.directory)
+            .then_with(|| a.start_timestamp.cmp(&b.start_timestamp))
+            .then_with(|| a.prefix.cmp(&b.prefix))
+            .then_with(|| a.paths.cmp(&b.paths))
+    });
+
+    groups
+}
+
+fn flush_timestamp_chain(
+    directory: &Path,
+    chain: &[(i64, &str, &PhotoCandidate)],
+    groups: &mut Vec<BurstGroup>,
+) {
+    if chain.len() < 2 {
+        return;
+    }
+
+    let start_timestamp = chain.first().map(|(_, ts, _)| (*ts).to_string());
+    let end_timestamp = chain.last().map(|(_, ts, _)| (*ts).to_string());
+
+    let parsed_stems: Vec<Option<(&str, u64)>> = chain
+        .iter()
+        .map(|(_, _, c)| {
+            c.path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .and_then(split_burst_stem)
         })
-        .collect()
+        .collect();
+
+    let first_prefix = parsed_stems.first().and_then(|opt| opt.map(|(p, _)| p));
+    let shared_prefix = first_prefix.filter(|first| {
+        parsed_stems
+            .iter()
+            .all(|opt| opt.is_some_and(|(p, _)| p == *first))
+    });
+
+    let prefix = shared_prefix.unwrap_or("exif-timestamp").to_string();
+    let numbers = if shared_prefix.is_some() {
+        parsed_stems
+            .iter()
+            .filter_map(|opt| opt.map(|(_, n)| n))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let paths = chain.iter().map(|(_, _, c)| c.path.clone()).collect();
+
+    groups.push(BurstGroup {
+        directory: directory.to_path_buf(),
+        prefix,
+        start_timestamp,
+        end_timestamp,
+        numbers,
+        paths,
+    });
 }
 
 /// Evaluates all candidates against `criteria` and produces a deterministic `SelectionReport`.
@@ -255,6 +433,7 @@ mod tests {
             embedded_preview: None,
             preview_hash: None,
             focus_score: None,
+            exif_datetime_original: None,
             face_regions: None,
             face_focus_scores: None,
             embedded_xmp: None,
@@ -608,6 +787,81 @@ mod tests {
                 PathBuf::from("dir_b/IMG_1201.cr3"),
                 PathBuf::from("dir_b/IMG_1202.cr3"),
                 PathBuf::from("dir_b/IMG_1203.cr3"),
+            ]
+        );
+    }
+
+    #[test]
+    fn groups_bursts_by_exif_timestamp_proximity_with_gap_split_and_filename_fallback() {
+        let mut a1 = make_candidate("dir_a/alpha.cr3", Some("cr3"), 1024);
+        a1.exif_datetime_original = Some("2026:05:01 12:00:00".to_string());
+
+        // Different filename prefix, 1s later -> grouped into same burst.
+        let mut a2 = make_candidate("dir_a/zeta.dng", Some("dng"), 1024);
+        a2.exif_datetime_original = Some("2026:05:01 12:00:01".to_string());
+
+        // 10s gap -> splits from [alpha, zeta]; pairs with delta (2s gap).
+        let mut a3 = make_candidate("dir_a/gamma.tiff", Some("tiff"), 1024);
+        a3.exif_datetime_original = Some("2026:05:01 12:00:11".to_string());
+
+        let mut a4 = make_candidate("dir_a/delta.jpg", Some("jpg"), 1024);
+        a4.exif_datetime_original = Some("2026:05:01 12:00:13".to_string());
+
+        // Untimestamped candidates in dir_b -> fall back to filename-sequence grouping.
+        let b1 = make_candidate("dir_b/IMG_1201.cr3", Some("cr3"), 1024);
+        let b2 = make_candidate("dir_b/IMG_1202.cr3", Some("cr3"), 1024);
+
+        let report = evaluate_candidates(&[a4, b2, a1, a3, b1, a2], &SelectionCriteria::default());
+
+        assert_eq!(report.total_scanned, 6);
+        assert_eq!(report.kept, 6);
+        assert_eq!(report.rejected, 0);
+
+        assert_eq!(report.burst_group_count, 3);
+
+        assert_eq!(report.burst_groups[0].directory, PathBuf::from("dir_a"));
+        assert_eq!(
+            report.burst_groups[0].start_timestamp.as_deref(),
+            Some("2026:05:01 12:00:00")
+        );
+        assert_eq!(
+            report.burst_groups[0].end_timestamp.as_deref(),
+            Some("2026:05:01 12:00:01")
+        );
+        assert_eq!(
+            report.burst_groups[0].paths,
+            vec![
+                PathBuf::from("dir_a/alpha.cr3"),
+                PathBuf::from("dir_a/zeta.dng"),
+            ]
+        );
+
+        assert_eq!(report.burst_groups[1].directory, PathBuf::from("dir_a"));
+        assert_eq!(
+            report.burst_groups[1].start_timestamp.as_deref(),
+            Some("2026:05:01 12:00:11")
+        );
+        assert_eq!(
+            report.burst_groups[1].end_timestamp.as_deref(),
+            Some("2026:05:01 12:00:13")
+        );
+        assert_eq!(
+            report.burst_groups[1].paths,
+            vec![
+                PathBuf::from("dir_a/gamma.tiff"),
+                PathBuf::from("dir_a/delta.jpg"),
+            ]
+        );
+
+        assert_eq!(report.burst_groups[2].directory, PathBuf::from("dir_b"));
+        assert_eq!(report.burst_groups[2].prefix, "IMG_");
+        assert_eq!(report.burst_groups[2].start_timestamp, None);
+        assert_eq!(report.burst_groups[2].end_timestamp, None);
+        assert_eq!(
+            report.burst_groups[2].paths,
+            vec![
+                PathBuf::from("dir_b/IMG_1201.cr3"),
+                PathBuf::from("dir_b/IMG_1202.cr3"),
             ]
         );
     }

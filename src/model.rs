@@ -78,6 +78,8 @@ pub struct PhotoCandidate {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub focus_score: Option<FocusScore>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub exif_datetime_original: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub face_regions: Option<Vec<FaceRegion>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub face_focus_scores: Option<Vec<FocusScore>>,
@@ -220,16 +222,17 @@ pub struct DuplicateGroup {
     pub paths: Vec<PathBuf>,
 }
 
-/// Report-only burst group inferred from consecutive/shared filename stems in the same
+/// Report-only burst group inferred from EXIF capture timestamp proximity (chain gap <= 2s)
+/// or, when EXIF timestamps are absent, from consecutive/shared filename stems in the same
 /// directory (non-numeric prefix + trailing numeric sequence, e.g. `IMG_1201`, `IMG_1202`).
-///
-/// Limitation: this heuristic groups purely by filename prefix within a directory without
-/// inspecting EXIF `DateTimeOriginal` capture timestamps (e.g. `DSC_0001` and `DSC_0002`
-/// in the same directory are grouped even if captured on different days).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct BurstGroup {
     pub directory: PathBuf,
     pub prefix: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start_timestamp: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub end_timestamp: Option<String>,
     pub numbers: Vec<u64>,
     pub paths: Vec<PathBuf>,
 }
@@ -264,6 +267,7 @@ mod tests {
             embedded_preview: None,
             preview_hash: None,
             focus_score: None,
+            exif_datetime_original: None,
             face_regions: None,
             face_focus_scores: None,
             embedded_xmp: None,

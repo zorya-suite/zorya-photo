@@ -72,6 +72,7 @@ pub struct RawMetadata {
     pub jpeg_preview: Option<EmbeddedJpegPreview>,
     pub preview_hash: Option<u64>,
     pub focus_score: Option<FocusScore>,
+    pub exif_datetime_original: Option<String>,
     pub xmp: Option<String>,
     pub xmp_summary: Option<XmpSummary>,
 }
@@ -182,15 +183,171 @@ pub fn extract_raw_metadata_from_bytes(bytes: &[u8]) -> RawMetadata {
     let focus_score = jpeg_preview
         .as_ref()
         .and_then(|preview| compute_jpeg_preview_focus_score(&preview.bytes));
+    let exif_datetime_original = jpeg_preview
+        .as_ref()
+        .and_then(|preview| extract_exif_datetime_original_from_jpeg(&preview.bytes));
     let xmp = extract_embedded_xmp(bytes);
     let xmp_summary = xmp.as_deref().and_then(parse_xmp_summary);
     RawMetadata {
         jpeg_preview,
         preview_hash,
         focus_score,
+        exif_datetime_original,
         xmp,
         xmp_summary,
     }
+}
+
+/// Extracts EXIF `DateTimeOriginal` (`0x9003` in ExifIFD `0x8769`), falling back to
+/// IFD0 `DateTime` (`0x0132`), from an embedded JPEG byte stream.
+///
+/// Supports both little-endian (`II`) and big-endian (`MM`) TIFF headers with strict
+/// bounds checking. Returns `None` gracefully on missing, truncated, or malformed EXIF.
+#[must_use]
+pub fn extract_exif_datetime_original_from_jpeg(jpeg_bytes: &[u8]) -> Option<String> {
+    if jpeg_bytes.len() < 4 || jpeg_bytes[0] != 0xFF || jpeg_bytes[1] != 0xD8 {
+        return None;
+    }
+
+    let mut i = 2usize;
+    while i < jpeg_bytes.len() {
+        if jpeg_bytes[i] != 0xFF {
+            return None;
+        }
+        while i < jpeg_bytes.len() && jpeg_bytes[i] == 0xFF {
+            i += 1;
+        }
+        let marker = *jpeg_bytes.get(i)?;
+        i += 1;
+
+        match marker {
+            0xD9 | 0xDA | 0x00 => return None,
+            0x01 | 0xD0..=0xD7 => {}
+            0xE1 => {
+                let seg_end = skip_segment_body(jpeg_bytes, i)?;
+                let payload = jpeg_bytes.get(i + 2..seg_end)?;
+                if let Some(tiff) = payload.strip_prefix(b"Exif\0\0") {
+                    if let Some(dt) = parse_exif_datetime_from_tiff(tiff) {
+                        return Some(dt);
+                    }
+                }
+                i = seg_end;
+            }
+            _ => {
+                i = skip_segment_body(jpeg_bytes, i)?;
+            }
+        }
+    }
+
+    None
+}
+
+fn parse_exif_datetime_from_tiff(tiff: &[u8]) -> Option<String> {
+    if tiff.len() < 8 {
+        return None;
+    }
+    let is_le = match tiff.get(0..2)? {
+        b"II" => true,
+        b"MM" => false,
+        _ => return None,
+    };
+
+    if read_u16(tiff, 2, is_le)? != 42 {
+        return None;
+    }
+    let ifd0_offset = usize::try_from(read_u32(tiff, 4, is_le)?).ok()?;
+    if ifd0_offset < 8 || ifd0_offset >= tiff.len() {
+        return None;
+    }
+
+    let mut exif_ifd_offset: Option<usize> = None;
+    let mut ifd0_datetime: Option<String> = None;
+
+    let count = usize::from(read_u16(tiff, ifd0_offset, is_le)?);
+    let entries_start = ifd0_offset.checked_add(2)?;
+
+    for idx in 0..count {
+        let entry_off = entries_start.checked_add(idx.checked_mul(12)?)?;
+        let tag = read_u16(tiff, entry_off, is_le)?;
+        let field_type = read_u16(tiff, entry_off + 2, is_le)?;
+        let value_count = usize::try_from(read_u32(tiff, entry_off + 4, is_le)?).ok()?;
+
+        if tag == 0x8769 && (field_type == 4 || field_type == 13) && value_count == 1 {
+            let off = usize::try_from(read_u32(tiff, entry_off + 8, is_le)?).ok()?;
+            if off >= 8 && off < tiff.len() {
+                exif_ifd_offset = Some(off);
+            }
+        } else if tag == 0x0132 && field_type == 2 && ifd0_datetime.is_none() {
+            ifd0_datetime = read_tiff_ascii(tiff, entry_off + 8, value_count, is_le);
+        }
+    }
+
+    if let Some(exif_off) = exif_ifd_offset {
+        let exif_count = usize::from(read_u16(tiff, exif_off, is_le)?);
+        let exif_entries_start = exif_off.checked_add(2)?;
+        for idx in 0..exif_count {
+            let entry_off = exif_entries_start.checked_add(idx.checked_mul(12)?)?;
+            let tag = read_u16(tiff, entry_off, is_le)?;
+            let field_type = read_u16(tiff, entry_off + 2, is_le)?;
+            let value_count = usize::try_from(read_u32(tiff, entry_off + 4, is_le)?).ok()?;
+            if tag == 0x9003 && field_type == 2 {
+                if let Some(dt_orig) = read_tiff_ascii(tiff, entry_off + 8, value_count, is_le) {
+                    return Some(dt_orig);
+                }
+            }
+        }
+    }
+
+    ifd0_datetime
+}
+
+fn read_tiff_ascii(
+    tiff: &[u8],
+    value_or_offset_pos: usize,
+    count: usize,
+    is_le: bool,
+) -> Option<String> {
+    if count == 0 {
+        return None;
+    }
+    let slice = if count <= 4 {
+        tiff.get(value_or_offset_pos..value_or_offset_pos.checked_add(count)?)?
+    } else {
+        let offset = usize::try_from(read_u32(tiff, value_or_offset_pos, is_le)?).ok()?;
+        let end = offset.checked_add(count)?;
+        tiff.get(offset..end)?
+    };
+    let trimmed_bytes = match slice.iter().position(|&b| b == 0) {
+        Some(nul) => slice.get(..nul)?,
+        None => slice,
+    };
+    let text = std::str::from_utf8(trimmed_bytes).ok()?.trim();
+    if text.is_empty() {
+        None
+    } else {
+        Some(text.to_owned())
+    }
+}
+
+fn read_u16(bytes: &[u8], offset: usize, is_le: bool) -> Option<u16> {
+    let b0 = *bytes.get(offset)?;
+    let b1 = *bytes.get(offset.checked_add(1)?)?;
+    Some(if is_le {
+        u16::from_le_bytes([b0, b1])
+    } else {
+        u16::from_be_bytes([b0, b1])
+    })
+}
+
+fn read_u32(bytes: &[u8], offset: usize, is_le: bool) -> Option<u32> {
+    let end = offset.checked_add(4)?;
+    let s = bytes.get(offset..end)?;
+    let arr = [s[0], s[1], s[2], s[3]];
+    Some(if is_le {
+        u32::from_le_bytes(arr)
+    } else {
+        u32::from_be_bytes(arr)
+    })
 }
 
 /// Scans `bytes` for valid embedded JPEG preview streams and returns the largest one found.
@@ -1340,5 +1497,103 @@ mod tests {
         );
         assert!(parse_mwg_face_regions("").is_empty());
         assert!(parse_mwg_face_regions("<x:xmpmeta><rdf:RDF/></x:xmpmeta>").is_empty());
+    }
+
+    fn push_u16(buf: &mut Vec<u8>, v: u16, little_endian: bool) {
+        if little_endian {
+            buf.extend_from_slice(&v.to_le_bytes());
+        } else {
+            buf.extend_from_slice(&v.to_be_bytes());
+        }
+    }
+
+    fn push_u32(buf: &mut Vec<u8>, v: u32, little_endian: bool) {
+        if little_endian {
+            buf.extend_from_slice(&v.to_le_bytes());
+        } else {
+            buf.extend_from_slice(&v.to_be_bytes());
+        }
+    }
+
+    fn build_synthetic_exif_jpeg(
+        little_endian: bool,
+        use_exif_subifd: bool,
+        datetime: &str,
+    ) -> Vec<u8> {
+        let mut dt_bytes = datetime.as_bytes().to_vec();
+        dt_bytes.push(0);
+
+        let mut tiff = Vec::new();
+        tiff.extend_from_slice(if little_endian { b"II" } else { b"MM" });
+        push_u16(&mut tiff, 42, little_endian);
+        push_u32(&mut tiff, 8, little_endian);
+
+        if use_exif_subifd {
+            // IFD0 at offset 8: 1 entry (ExifIFD pointer 0x8769)
+            push_u16(&mut tiff, 1, little_endian);
+            push_u16(&mut tiff, 0x8769, little_endian);
+            push_u16(&mut tiff, 4, little_endian); // LONG
+            push_u32(&mut tiff, 1, little_endian);
+            push_u32(&mut tiff, 26, little_endian);
+            push_u32(&mut tiff, 0, little_endian); // next IFD
+
+            // ExifIFD at offset 26: 1 entry (DateTimeOriginal 0x9003)
+            push_u16(&mut tiff, 1, little_endian);
+            push_u16(&mut tiff, 0x9003, little_endian);
+            push_u16(&mut tiff, 2, little_endian); // ASCII
+            push_u32(&mut tiff, dt_bytes.len() as u32, little_endian);
+            push_u32(&mut tiff, 44, little_endian);
+            push_u32(&mut tiff, 0, little_endian); // next IFD
+            tiff.extend_from_slice(&dt_bytes);
+        } else {
+            // IFD0 at offset 8: 1 entry (DateTime 0x0132 fallback)
+            push_u16(&mut tiff, 1, little_endian);
+            push_u16(&mut tiff, 0x0132, little_endian);
+            push_u16(&mut tiff, 2, little_endian); // ASCII
+            push_u32(&mut tiff, dt_bytes.len() as u32, little_endian);
+            push_u32(&mut tiff, 26, little_endian);
+            push_u32(&mut tiff, 0, little_endian); // next IFD
+            tiff.extend_from_slice(&dt_bytes);
+        }
+
+        let app1_len = (2 + 6 + tiff.len()) as u16;
+        let mut jpeg = Vec::new();
+        jpeg.extend_from_slice(&[0xFF, 0xD8]);
+        jpeg.extend_from_slice(&[0xFF, 0xE1]);
+        jpeg.extend_from_slice(&app1_len.to_be_bytes());
+        jpeg.extend_from_slice(b"Exif\0\0");
+        jpeg.extend_from_slice(&tiff);
+        jpeg.extend_from_slice(&[0xFF, 0xD9]);
+        jpeg
+    }
+
+    #[test]
+    fn extracts_exif_datetime_original_endianness_and_handles_malformed() {
+        let le_jpeg = build_synthetic_exif_jpeg(true, true, "2026:05:01 12:00:00");
+        assert_eq!(
+            extract_exif_datetime_original_from_jpeg(&le_jpeg).as_deref(),
+            Some("2026:05:01 12:00:00")
+        );
+
+        let be_fallback_jpeg = build_synthetic_exif_jpeg(false, false, "2026:05:01 12:00:05");
+        assert_eq!(
+            extract_exif_datetime_original_from_jpeg(&be_fallback_jpeg).as_deref(),
+            Some("2026:05:01 12:00:05")
+        );
+
+        // Missing EXIF segment -> None.
+        assert_eq!(
+            extract_exif_datetime_original_from_jpeg(&[0xFF, 0xD8, 0xFF, 0xD9]),
+            None
+        );
+
+        // Truncated buffers and non-JPEG bytes -> None without panicking.
+        for cut in 0..le_jpeg.len() {
+            let _ = extract_exif_datetime_original_from_jpeg(&le_jpeg[..cut]);
+        }
+        assert_eq!(
+            extract_exif_datetime_original_from_jpeg(b"not a jpeg"),
+            None
+        );
     }
 }

@@ -30,15 +30,16 @@ pub use model::{
 };
 pub use raw_meta::{
     build_xmp_packet, escape_xml, extract_embedded_jpeg_preview, extract_embedded_xmp,
-    extract_raw_metadata_from_bytes, extract_raw_metadata_from_file, extract_sidecar_xmp_for_raw,
-    find_sidecar_xmp_path, fnv1a_64, is_raw_extension, parse_mwg_face_regions, parse_xmp_summary,
-    plan_preview_export_path, preview_export_filename, write_sidecar_xmp_atomic,
-    write_sidecar_xmp_for_raw_atomic, EmbeddedJpegPreview, RawMetadata, SidecarXmpMetadata,
-    XmpWriteError, RAW_EXTENSIONS,
+    extract_exif_datetime_original_from_jpeg, extract_raw_metadata_from_bytes,
+    extract_raw_metadata_from_file, extract_sidecar_xmp_for_raw, find_sidecar_xmp_path, fnv1a_64,
+    is_raw_extension, parse_mwg_face_regions, parse_xmp_summary, plan_preview_export_path,
+    preview_export_filename, write_sidecar_xmp_atomic, write_sidecar_xmp_for_raw_atomic,
+    EmbeddedJpegPreview, RawMetadata, SidecarXmpMetadata, XmpWriteError, RAW_EXTENSIONS,
 };
 pub use scanner::{scan_directory, ScanError};
 pub use selector::{
     detect_burst_groups, detect_duplicate_groups, evaluate_candidate, evaluate_candidates,
+    BURST_TIMESTAMP_MAX_GAP_SECS,
 };
 pub use viewer::{
     escape_html, render_selection_html, render_selection_html_with_options, ViewerOptions,
