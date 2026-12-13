@@ -596,3 +596,90 @@ fn scan_and_select_computes_optional_focus_score_from_decoded_jpeg_preview() {
         assert_eq!(&after, original, "fixture {name} must not be modified");
     }
 }
+
+#[test]
+fn scan_and_select_scores_mwg_face_regions_with_sidecar_precedence() {
+    let temp = TempTestDir::new("face_region_focus");
+    let root = temp.path();
+
+    let valid_jpeg = synthetic_valid_8x8_jpeg();
+    let mut raw_with_sidecar_faces = vec![0x49, 0x49, 0x2A, 0x00];
+    raw_with_sidecar_faces.extend_from_slice(&valid_jpeg);
+
+    let sidecar_with_faces = br#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+  <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+    <rdf:Description xmp:Rating="5">
+      <mwg-rs:Regions>
+        <mwg-rs:RegionList>
+          <rdf:Bag>
+            <rdf:li mwg-rs:Type="Face" stArea:x="0.5" stArea:y="0.5" stArea:w="1.0" stArea:h="1.0"/>
+          </rdf:Bag>
+        </mwg-rs:RegionList>
+      </mwg-rs:Regions>
+    </rdf:Description>
+  </rdf:RDF>
+</x:xmpmeta>"#
+        .to_vec();
+
+    let mut raw_no_regions = vec![0x4D, 0x4D, 0x00, 0x2A];
+    raw_no_regions.extend_from_slice(&valid_jpeg);
+
+    let fixtures: Vec<(&str, Vec<u8>)> = vec![
+        ("portrait.CR3", raw_with_sidecar_faces),
+        ("portrait.xmp", sidecar_with_faces),
+        ("landscape.dng", raw_no_regions),
+    ];
+    for (name, bytes) in &fixtures {
+        fs::write(root.join(name), bytes).expect("write synthetic fixture");
+    }
+
+    let report = scan_and_select(root, &SelectionCriteria::default())
+        .expect("scan_and_select should succeed");
+
+    assert_eq!(report.total_scanned, 3);
+    assert_eq!(report.kept, 3);
+    assert_eq!(report.rejected, 0);
+
+    let by_name: HashMap<&str, _> = report
+        .items
+        .iter()
+        .map(|item| (item.candidate.file_name.as_str(), &item.candidate))
+        .collect();
+
+    let portrait = by_name["portrait.CR3"];
+    let regions = portrait
+        .face_regions
+        .as_ref()
+        .expect("portrait.CR3 should have face_regions from sidecar XMP");
+    assert_eq!(regions.len(), 1);
+    let face_scores = portrait
+        .face_focus_scores
+        .as_ref()
+        .expect("portrait.CR3 should have face_focus_scores");
+    assert_eq!(face_scores.len(), 1);
+    assert!(face_scores[0].score > 0.0);
+
+    let landscape = by_name["landscape.dng"];
+    assert_eq!(landscape.face_regions, None);
+    assert_eq!(landscape.face_focus_scores, None);
+
+    let json = serde_json::to_string_pretty(&report).expect("serialize report");
+    assert!(json.contains("\"face_regions\""));
+    assert!(json.contains("\"face_focus_scores\""));
+
+    let bin = env!("CARGO_BIN_EXE_zorya-photo");
+    let human = Command::new(bin)
+        .arg(root)
+        .output()
+        .expect("run CLI face region focus");
+    assert!(human.status.success());
+    let stdout = String::from_utf8(human.stdout).expect("stdout utf8");
+    assert!(stdout.contains("faces: 1"));
+    assert!(stdout.contains("face_focus: ["));
+
+    // Originals remain byte-for-byte unmodified.
+    for (name, original) in &fixtures {
+        let after = fs::read(root.join(name)).expect("re-read fixture");
+        assert_eq!(&after, original, "fixture {name} must not be modified");
+    }
+}

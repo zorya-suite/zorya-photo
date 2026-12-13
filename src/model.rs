@@ -47,6 +47,18 @@ impl XmpSummary {
     }
 }
 
+/// Normalized `[0.0, 1.0]` Metadata Working Group (`mwg-rs`) face region.
+///
+/// Per the MWG Regions specification, `(x, y)` is the center of the region and
+/// `(w, h)` are its width and height, all normalized to `[0.0, 1.0]`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct FaceRegion {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
 /// Metadata-only representation of a candidate file discovered on disk,
 /// optionally enriched with read-only RAW preview summary, embedded XMP,
 /// and matching `<stem>.xmp` sidecar XMP.
@@ -65,6 +77,10 @@ pub struct PhotoCandidate {
     pub preview_hash: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub focus_score: Option<FocusScore>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub face_regions: Option<Vec<FaceRegion>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub face_focus_scores: Option<Vec<FocusScore>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub embedded_xmp: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -87,6 +103,13 @@ impl PhotoCandidate {
         allowed_extensions
             .iter()
             .any(|allowed| normalize_extension(allowed) == normalized_candidate)
+    }
+
+    /// Returns the effective raw XMP packet string according to explicit precedence:
+    /// sidecar `<stem>.xmp` overrides embedded XMP.
+    #[must_use]
+    pub fn effective_xmp(&self) -> Option<&str> {
+        self.sidecar_xmp.as_deref().or(self.embedded_xmp.as_deref())
     }
 
     /// Returns the effective XMP summary according to explicit precedence:
@@ -225,6 +248,8 @@ mod tests {
             embedded_preview: None,
             preview_hash: None,
             focus_score: None,
+            face_regions: None,
+            face_focus_scores: None,
             embedded_xmp: None,
             xmp_summary: None,
             sidecar_xmp: None,

@@ -174,6 +174,13 @@ fn print_human_report(report: &SelectionReport) {
                 focus.score, focus.width, focus.height
             ));
         }
+        if let Some(regions) = item.candidate.face_regions.as_ref() {
+            extras.push(format!("faces: {}", regions.len()));
+        }
+        if let Some(scores) = item.candidate.face_focus_scores.as_ref() {
+            let formatted: Vec<String> = scores.iter().map(|s| format!("{:.2}", s.score)).collect();
+            extras.push(format!("face_focus: [{}]", formatted.join(", ")));
+        }
         if let Some(xmp) = item.candidate.embedded_xmp.as_deref() {
             extras.push(format!("xmp: {} bytes", xmp.len()));
         }

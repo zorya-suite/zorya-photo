@@ -1,6 +1,8 @@
+use crate::focus::{compute_region_focus_score, decode_jpeg_to_luma};
 use crate::model::{normalize_extension, PhotoCandidate};
 use crate::raw_meta::{
     extract_raw_metadata_from_file, extract_sidecar_xmp_for_raw, is_raw_extension,
+    parse_mwg_face_regions,
 };
 use std::fs;
 use std::io::ErrorKind;
@@ -87,27 +89,63 @@ fn collect_entries(
             let is_non_empty_raw =
                 byte_size > 0 && extension.as_deref().is_some_and(is_raw_extension);
 
-            let (embedded_preview, preview_hash, focus_score, embedded_xmp, xmp_summary) =
-                if is_non_empty_raw {
-                    match extract_raw_metadata_from_file(&path) {
-                        Ok(raw) => (
-                            raw.jpeg_preview.map(|p| p.summary()),
-                            raw.preview_hash,
-                            raw.focus_score,
-                            raw.xmp,
-                            raw.xmp_summary,
-                        ),
-                        Err(_) => (None, None, None, None, None),
-                    }
-                } else {
-                    (None, None, None, None, None)
-                };
+            let (
+                embedded_preview,
+                preview_hash,
+                focus_score,
+                embedded_xmp,
+                xmp_summary,
+                preview_bytes,
+            ) = if is_non_empty_raw {
+                match extract_raw_metadata_from_file(&path) {
+                    Ok(raw) => (
+                        raw.jpeg_preview.as_ref().map(|p| p.summary()),
+                        raw.preview_hash,
+                        raw.focus_score,
+                        raw.xmp,
+                        raw.xmp_summary,
+                        raw.jpeg_preview.map(|p| p.bytes),
+                    ),
+                    Err(_) => (None, None, None, None, None, None),
+                }
+            } else {
+                (None, None, None, None, None, None)
+            };
 
             let (sidecar_xmp, sidecar_xmp_summary) = if is_non_empty_raw {
                 let sidecar = extract_sidecar_xmp_for_raw(&path);
                 (sidecar.xmp, sidecar.summary)
             } else {
                 (None, None)
+            };
+
+            let effective_xmp = sidecar_xmp.as_deref().or(embedded_xmp.as_deref());
+            let parsed_regions = effective_xmp
+                .map(parse_mwg_face_regions)
+                .unwrap_or_default();
+            let face_regions = if parsed_regions.is_empty() {
+                None
+            } else {
+                Some(parsed_regions)
+            };
+
+            let face_focus_scores = match (face_regions.as_deref(), preview_bytes.as_deref()) {
+                (Some(regions), Some(jpeg)) => {
+                    if let Some((luma, w, h)) = decode_jpeg_to_luma(jpeg) {
+                        let scores: Vec<_> = regions
+                            .iter()
+                            .filter_map(|region| compute_region_focus_score(&luma, w, h, region))
+                            .collect();
+                        if scores.is_empty() {
+                            None
+                        } else {
+                            Some(scores)
+                        }
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
             };
 
             candidates.push(PhotoCandidate {
@@ -118,6 +156,8 @@ fn collect_entries(
                 embedded_preview,
                 preview_hash,
                 focus_score,
+                face_regions,
+                face_focus_scores,
                 embedded_xmp,
                 xmp_summary,
                 sidecar_xmp,

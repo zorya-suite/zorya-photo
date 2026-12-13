@@ -1,3 +1,4 @@
+use crate::model::FaceRegion;
 use serde::Serialize;
 use zune_jpeg::zune_core::bytestream::ZCursor;
 use zune_jpeg::zune_core::colorspace::ColorSpace;
@@ -10,7 +11,7 @@ use zune_jpeg::JpegDecoder;
 /// (computed via 4-neighbor discrete Laplacian variance over interior pixels).
 ///
 /// Note: This is a **buffer-level** primitive only. It does not decode RAW sensor
-/// data or perform face/eye detection.
+/// data or perform ML face/eye detection.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct FocusScore {
     pub score: f64,
@@ -86,13 +87,12 @@ pub fn compute_grayscale_focus_score(
     })
 }
 
-/// Decodes an embedded JPEG byte stream to 8-bit grayscale (`ColorSpace::Luma`)
-/// and computes [`compute_grayscale_focus_score`].
+/// Decodes a JPEG byte stream into an 8-bit grayscale (`ColorSpace::Luma`) buffer
+/// and `(width, height)`.
 ///
-/// Returns `None` gracefully on empty, truncated, or undecodable JPEG streams,
-/// or when decoded dimensions are smaller than `3x3`.
+/// Returns `None` gracefully on empty, truncated, or undecodable JPEG streams.
 #[must_use]
-pub fn compute_jpeg_preview_focus_score(jpeg_bytes: &[u8]) -> Option<FocusScore> {
+pub fn decode_jpeg_to_luma(jpeg_bytes: &[u8]) -> Option<(Vec<u8>, usize, usize)> {
     if jpeg_bytes.is_empty() {
         return None;
     }
@@ -101,7 +101,70 @@ pub fn compute_jpeg_preview_focus_score(jpeg_bytes: &[u8]) -> Option<FocusScore>
     let mut decoder = JpegDecoder::new_with_options(ZCursor::new(jpeg_bytes), options);
     let luma = decoder.decode().ok()?;
     let (width, height) = decoder.dimensions()?;
+    let expected_len = width.checked_mul(height)?;
+    if luma.len() != expected_len {
+        return None;
+    }
+    Some((luma, width, height))
+}
+
+/// Decodes an embedded JPEG byte stream to 8-bit grayscale (`ColorSpace::Luma`)
+/// and computes [`compute_grayscale_focus_score`].
+///
+/// Returns `None` gracefully on empty, truncated, or undecodable JPEG streams,
+/// or when decoded dimensions are smaller than `3x3`.
+#[must_use]
+pub fn compute_jpeg_preview_focus_score(jpeg_bytes: &[u8]) -> Option<FocusScore> {
+    let (luma, width, height) = decode_jpeg_to_luma(jpeg_bytes)?;
     compute_grayscale_focus_score(&luma, width, height)
+}
+
+/// Computes focus sharpness inside a normalized `mwg-rs` [`FaceRegion`] crop of a
+/// decoded 8-bit grayscale buffer.
+///
+/// Coordinates are clamped to `[0, img_width]` and `[0, img_height]`; returns `None`
+/// if the resulting crop is smaller than `3x3` or the buffer dimensions mismatch.
+#[must_use]
+pub fn compute_region_focus_score(
+    luma: &[u8],
+    img_width: usize,
+    img_height: usize,
+    region: &FaceRegion,
+) -> Option<FocusScore> {
+    let expected_len = img_width.checked_mul(img_height)?;
+    if luma.len() != expected_len || img_width < 3 || img_height < 3 {
+        return None;
+    }
+    if !region.x.is_finite()
+        || !region.y.is_finite()
+        || !region.w.is_finite()
+        || !region.h.is_finite()
+        || region.w <= 0.0
+        || region.h <= 0.0
+    {
+        return None;
+    }
+
+    let w_f = img_width as f64;
+    let h_f = img_height as f64;
+    let left = ((region.x - region.w / 2.0) * w_f).round().clamp(0.0, w_f) as usize;
+    let right = ((region.x + region.w / 2.0) * w_f).round().clamp(0.0, w_f) as usize;
+    let top = ((region.y - region.h / 2.0) * h_f).round().clamp(0.0, h_f) as usize;
+    let bottom = ((region.y + region.h / 2.0) * h_f).round().clamp(0.0, h_f) as usize;
+
+    let crop_w = right.checked_sub(left)?;
+    let crop_h = bottom.checked_sub(top)?;
+    if crop_w < 3 || crop_h < 3 {
+        return None;
+    }
+
+    let mut crop = Vec::with_capacity(crop_w.checked_mul(crop_h)?);
+    for y in top..bottom {
+        let row_start = y * img_width + left;
+        crop.extend_from_slice(luma.get(row_start..row_start + crop_w)?);
+    }
+
+    compute_grayscale_focus_score(&crop, crop_w, crop_h)
 }
 
 #[cfg(test)]
@@ -229,5 +292,53 @@ mod tests {
         let valid = synthetic_8x8_grayscale_jpeg(&[0x1F]);
         // Truncate before EOI / mid-header.
         assert_eq!(compute_jpeg_preview_focus_score(&valid[..20]), None);
+    }
+
+    #[test]
+    fn scores_sharp_face_region_higher_than_smooth_region() {
+        let width = 16;
+        let height = 16;
+        let mut luma = vec![128_u8; width * height];
+
+        // Left half (x in 0..8): flat/smooth 128.
+        // Right half (x in 8..16, y in 0..16): high-frequency checkerboard.
+        for y in 0..height {
+            for x in 8..width {
+                luma[y * width + x] = if (x + y) % 2 == 0 { 0 } else { 255 };
+            }
+        }
+
+        let smooth_region = FaceRegion {
+            x: 0.25,
+            y: 0.5,
+            w: 0.5,
+            h: 0.75,
+        };
+        let sharp_region = FaceRegion {
+            x: 0.75,
+            y: 0.5,
+            w: 0.5,
+            h: 0.75,
+        };
+
+        let smooth_score = compute_region_focus_score(&luma, width, height, &smooth_region)
+            .expect("smooth crop >= 3x3 should score");
+        let sharp_score = compute_region_focus_score(&luma, width, height, &sharp_region)
+            .expect("sharp crop >= 3x3 should score");
+
+        assert!((smooth_score.score - 0.0).abs() < f64::EPSILON);
+        assert!(sharp_score.score > smooth_score.score);
+
+        // Edge-clamped region still works if resulting crop is >= 3x3, and tiny crop returns None.
+        let tiny_region = FaceRegion {
+            x: 0.5,
+            y: 0.5,
+            w: 0.05,
+            h: 0.05,
+        };
+        assert_eq!(
+            compute_region_focus_score(&luma, width, height, &tiny_region),
+            None
+        );
     }
 }

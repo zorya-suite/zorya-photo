@@ -1,5 +1,5 @@
 use crate::focus::{compute_jpeg_preview_focus_score, FocusScore};
-use crate::model::{normalize_extension, EmbeddedJpegPreviewInfo, XmpSummary};
+use crate::model::{normalize_extension, EmbeddedJpegPreviewInfo, FaceRegion, XmpSummary};
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
@@ -531,6 +531,111 @@ pub fn plan_preview_export_path(
     output_dir: &Path,
 ) -> Option<std::path::PathBuf> {
     preview_export_filename(source_path).map(|name| output_dir.join(name))
+}
+
+/// Parses normalized `mwg-rs:Regions` face regions (`mwg-rs:Type="Face"` and
+/// `stArea:x/y/w/h` in `0.0..=1.0`, with `w > 0.0` and `h > 0.0`) from an XMP packet.
+///
+/// Malformed, non-normalized (`stArea:unit != "normalized"`), or out-of-range
+/// regions are skipped gracefully without panicking.
+#[must_use]
+pub fn parse_mwg_face_regions(xmp: &str) -> Vec<FaceRegion> {
+    let region_scope = extract_xml_element_inner(xmp, "mwg-rs:Regions").unwrap_or(xmp);
+    let mut regions = Vec::new();
+    let mut cursor = 0usize;
+
+    while let Some(rel) = region_scope.get(cursor..).and_then(|s| s.find("<rdf:li")) {
+        let start = cursor + rel;
+        let after_name = start + "<rdf:li".len();
+        let Some(rest) = region_scope.get(after_name..) else {
+            break;
+        };
+        let Some(next_char) = rest.chars().next() else {
+            break;
+        };
+
+        if next_char != '>' && !next_char.is_whitespace() {
+            cursor = after_name;
+            continue;
+        }
+
+        let Some(tag_close_rel) = rest.find('>') else {
+            break;
+        };
+        let Some(open_tag_body) = rest.get(..tag_close_rel) else {
+            break;
+        };
+
+        let (block, next_cursor) = if open_tag_body.trim_end().ends_with('/') {
+            let end = after_name + tag_close_rel + 1;
+            let Some(slice) = region_scope.get(start..end) else {
+                break;
+            };
+            (slice, end)
+        } else {
+            let body_start = after_name + tag_close_rel + 1;
+            let Some(body_rest) = region_scope.get(body_start..) else {
+                break;
+            };
+            let Some(close_rel) = body_rest.find("</rdf:li>") else {
+                break;
+            };
+            let end = body_start + close_rel + "</rdf:li>".len();
+            let Some(slice) = region_scope.get(start..end) else {
+                break;
+            };
+            (slice, end)
+        };
+
+        cursor = next_cursor;
+
+        if let Some(face) = parse_single_mwg_face_block(block) {
+            regions.push(face);
+        }
+    }
+
+    regions
+}
+
+fn parse_single_mwg_face_block(block: &str) -> Option<FaceRegion> {
+    let region_type = extract_xml_attr(block, "mwg-rs:Type")
+        .or_else(|| extract_xml_element_text(block, "mwg-rs:Type"))?;
+    if !region_type.trim().eq_ignore_ascii_case("face") {
+        return None;
+    }
+
+    if let Some(unit) = extract_xml_attr(block, "stArea:unit")
+        .or_else(|| extract_xml_element_text(block, "stArea:unit"))
+    {
+        if !unit.trim().eq_ignore_ascii_case("normalized") {
+            return None;
+        }
+    }
+
+    let x = parse_unit_f64(block, "stArea:x")?;
+    let y = parse_unit_f64(block, "stArea:y")?;
+    let w = parse_unit_f64(block, "stArea:w")?;
+    let h = parse_unit_f64(block, "stArea:h")?;
+
+    if !(0.0..=1.0).contains(&x)
+        || !(0.0..=1.0).contains(&y)
+        || !(w > 0.0 && w <= 1.0)
+        || !(h > 0.0 && h <= 1.0)
+    {
+        return None;
+    }
+
+    Some(FaceRegion { x, y, w, h })
+}
+
+fn parse_unit_f64(block: &str, key: &str) -> Option<f64> {
+    let raw = extract_xml_attr(block, key).or_else(|| extract_xml_element_text(block, key))?;
+    let val = raw.trim().parse::<f64>().ok()?;
+    if val.is_finite() {
+        Some(val)
+    } else {
+        None
+    }
 }
 
 /// Errors produced when atomically writing an XMP sidecar file.
@@ -1189,5 +1294,51 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parses_valid_mwg_face_regions_and_skips_malformed_or_non_face() {
+        let xmp = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+  <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+    <rdf:Description>
+      <mwg-rs:Regions rdf:parseType="Resource">
+        <mwg-rs:RegionList>
+          <rdf:Bag>
+            <rdf:li rdf:parseType="Resource">
+              <mwg-rs:Type>Face</mwg-rs:Type>
+              <mwg-rs:Area stArea:x="0.50" stArea:y="0.40" stArea:w="0.20" stArea:h="0.30" stArea:unit="normalized"/>
+            </rdf:li>
+            <rdf:li mwg-rs:Type="Face" stArea:x="0.25" stArea:y="0.25" stArea:w="0.10" stArea:h="0.15"/>
+            <rdf:li mwg-rs:Type="Pet" stArea:x="0.80" stArea:y="0.80" stArea:w="0.10" stArea:h="0.10"/>
+            <rdf:li mwg-rs:Type="Face" stArea:x="1.50" stArea:y="0.50" stArea:w="0.10" stArea:h="0.10"/>
+            <rdf:li mwg-rs:Type="Face" stArea:x="0.50" stArea:y="0.50" stArea:w="0.00" stArea:h="0.10"/>
+            <rdf:li mwg-rs:Type="Face" stArea:x="100" stArea:y="100" stArea:w="50" stArea:h="50" stArea:unit="pixel"/>
+          </rdf:Bag>
+        </mwg-rs:RegionList>
+      </mwg-rs:Regions>
+    </rdf:Description>
+  </rdf:RDF>
+</x:xmpmeta>"#;
+
+        let regions = parse_mwg_face_regions(xmp);
+        assert_eq!(
+            regions,
+            vec![
+                FaceRegion {
+                    x: 0.50,
+                    y: 0.40,
+                    w: 0.20,
+                    h: 0.30,
+                },
+                FaceRegion {
+                    x: 0.25,
+                    y: 0.25,
+                    w: 0.10,
+                    h: 0.15,
+                },
+            ]
+        );
+        assert!(parse_mwg_face_regions("").is_empty());
+        assert!(parse_mwg_face_regions("<x:xmpmeta><rdf:RDF/></x:xmpmeta>").is_empty());
     }
 }
