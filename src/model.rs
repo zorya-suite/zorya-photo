@@ -1,0 +1,169 @@
+use serde::Serialize;
+use std::fmt;
+use std::path::PathBuf;
+
+/// Default image extensions recognized in v0.1 (stored lowercase without leading dots).
+pub const DEFAULT_ALLOWED_EXTENSIONS: &[&str] =
+    &["jpg", "jpeg", "png", "cr3", "dng", "tif", "tiff"];
+
+/// Normalizes an extension string by trimming leading dots and converting to ASCII lowercase.
+#[must_use]
+pub fn normalize_extension(ext: &str) -> String {
+    ext.trim_start_matches('.').to_ascii_lowercase()
+}
+
+/// Metadata-only representation of a candidate file discovered on disk.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PhotoCandidate {
+    pub path: PathBuf,
+    pub file_name: String,
+    pub extension: Option<String>,
+    pub byte_size: u64,
+}
+
+impl PhotoCandidate {
+    /// Checks whether this candidate's extension matches any entry in `allowed_extensions`
+    /// using case-insensitive comparison.
+    #[must_use]
+    pub fn has_allowed_extension(&self, allowed_extensions: &[String]) -> bool {
+        let Some(ext) = self.extension.as_deref() else {
+            return false;
+        };
+        let normalized_candidate = normalize_extension(ext);
+        allowed_extensions
+            .iter()
+            .any(|allowed| normalize_extension(allowed) == normalized_candidate)
+    }
+}
+
+/// Deterministic criteria applied during photo selection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SelectionCriteria {
+    pub allowed_extensions: Vec<String>,
+    pub min_bytes: u64,
+    pub max_bytes: Option<u64>,
+    pub reject_empty: bool,
+    pub recursive: bool,
+}
+
+impl Default for SelectionCriteria {
+    fn default() -> Self {
+        Self {
+            allowed_extensions: DEFAULT_ALLOWED_EXTENSIONS
+                .iter()
+                .map(|ext| (*ext).to_string())
+                .collect(),
+            min_bytes: 0,
+            max_bytes: None,
+            reject_empty: true,
+            recursive: false,
+        }
+    }
+}
+
+/// Explicit reason a candidate file failed selection criteria.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum RejectionReason {
+    UnsupportedExtension,
+    EmptyFile,
+    BelowMinSize,
+    AboveMaxSize,
+}
+
+impl fmt::Display for RejectionReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnsupportedExtension => write!(f, "unsupported extension"),
+            Self::EmptyFile => write!(f, "empty file (0 bytes)"),
+            Self::BelowMinSize => write!(f, "below minimum byte size"),
+            Self::AboveMaxSize => write!(f, "above maximum byte size"),
+        }
+    }
+}
+
+/// Final classification for a candidate photo.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum SelectionDecision {
+    Keep,
+    Reject(Vec<RejectionReason>),
+}
+
+impl SelectionDecision {
+    /// Returns `true` if the candidate was selected to keep.
+    #[must_use]
+    pub fn is_keep(&self) -> bool {
+        matches!(self, Self::Keep)
+    }
+}
+
+/// A candidate paired with its evaluation decision.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct EvaluatedPhoto {
+    pub candidate: PhotoCandidate,
+    pub decision: SelectionDecision,
+}
+
+/// Structured summary of a selection pass across a set of candidates.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SelectionReport {
+    pub total_scanned: usize,
+    pub kept: usize,
+    pub rejected: usize,
+    pub items: Vec<EvaluatedPhoto>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn candidate_with_ext(ext: Option<&str>) -> PhotoCandidate {
+        let file_name = match ext {
+            Some(e) => format!("frame_0001.{e}"),
+            None => String::from("frame_0001"),
+        };
+        PhotoCandidate {
+            path: PathBuf::from(&file_name),
+            file_name,
+            extension: ext.map(normalize_extension),
+            byte_size: 1024,
+        }
+    }
+
+    #[test]
+    fn default_criteria_uses_expected_defaults() {
+        let criteria = SelectionCriteria::default();
+        assert_eq!(criteria.min_bytes, 0);
+        assert_eq!(criteria.max_bytes, None);
+        assert!(criteria.reject_empty);
+        assert!(!criteria.recursive);
+        assert_eq!(
+            criteria.allowed_extensions,
+            vec!["jpg", "jpeg", "png", "cr3", "dng", "tif", "tiff"]
+        );
+    }
+
+    #[test]
+    fn extension_matching_is_case_insensitive() {
+        let criteria = SelectionCriteria::default();
+
+        assert!(candidate_with_ext(Some("CR3")).has_allowed_extension(&criteria.allowed_extensions));
+        assert!(candidate_with_ext(Some("jpg")).has_allowed_extension(&criteria.allowed_extensions));
+        assert!(
+            candidate_with_ext(Some("JPEG")).has_allowed_extension(&criteria.allowed_extensions)
+        );
+        assert!(
+            candidate_with_ext(Some("TifF")).has_allowed_extension(&criteria.allowed_extensions)
+        );
+        assert!(
+            !candidate_with_ext(Some("txt")).has_allowed_extension(&criteria.allowed_extensions)
+        );
+        assert!(!candidate_with_ext(None).has_allowed_extension(&criteria.allowed_extensions));
+    }
+
+    #[test]
+    fn normalize_extension_trims_dots_and_lowercases() {
+        assert_eq!(normalize_extension(".CR3"), "cr3");
+        assert_eq!(normalize_extension("JPEG"), "jpeg");
+        assert_eq!(normalize_extension("..png"), "png");
+    }
+}

@@ -1,0 +1,91 @@
+use clap::Parser;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use zorya_photo::{scan_and_select, SelectionCriteria, SelectionDecision, SelectionReport};
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "zorya-photo",
+    version,
+    about = "Minimal deterministic photo selection and culling CLI"
+)]
+struct Cli {
+    /// Target directory containing photo files to evaluate
+    path: PathBuf,
+
+    /// Minimum file size in bytes required to keep a candidate
+    #[arg(long, default_value_t = 0)]
+    min_bytes: u64,
+
+    /// Optional maximum file size in bytes allowed to keep a candidate
+    #[arg(long)]
+    max_bytes: Option<u64>,
+
+    /// Traverse subdirectories recursively
+    #[arg(short, long)]
+    recursive: bool,
+
+    /// Output the selection report as pretty-printed JSON
+    #[arg(long)]
+    json: bool,
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let criteria = SelectionCriteria {
+        min_bytes: cli.min_bytes,
+        max_bytes: cli.max_bytes,
+        recursive: cli.recursive,
+        ..SelectionCriteria::default()
+    };
+
+    let report = match scan_and_select(&cli.path, &criteria) {
+        Ok(report) => report,
+        Err(err) => {
+            eprintln!("error: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    if cli.json {
+        match serde_json::to_string_pretty(&report) {
+            Ok(json) => println!("{json}"),
+            Err(err) => {
+                eprintln!("error serializing report: {err}");
+                return ExitCode::FAILURE;
+            }
+        }
+    } else {
+        print_human_report(&report);
+    }
+
+    ExitCode::SUCCESS
+}
+
+fn print_human_report(report: &SelectionReport) {
+    println!(
+        "Scanned: {} | Kept: {} | Rejected: {}",
+        report.total_scanned, report.kept, report.rejected
+    );
+
+    for item in &report.items {
+        let path_display = item.candidate.path.display();
+        match &item.decision {
+            SelectionDecision::Keep => {
+                println!(
+                    "  [KEEP]   {} ({} bytes)",
+                    path_display, item.candidate.byte_size
+                );
+            }
+            SelectionDecision::Reject(reasons) => {
+                let reason_text: Vec<String> = reasons.iter().map(ToString::to_string).collect();
+                println!(
+                    "  [REJECT] {} ({} bytes) -> {}",
+                    path_display,
+                    item.candidate.byte_size,
+                    reason_text.join(", ")
+                );
+            }
+        }
+    }
+}

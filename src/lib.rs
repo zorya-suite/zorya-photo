@@ -1,0 +1,21 @@
+pub mod model;
+pub mod scanner;
+pub mod selector;
+
+use std::path::Path;
+
+pub use model::{
+    normalize_extension, EvaluatedPhoto, PhotoCandidate, RejectionReason, SelectionCriteria,
+    SelectionDecision, SelectionReport, DEFAULT_ALLOWED_EXTENSIONS,
+};
+pub use scanner::{scan_directory, ScanError};
+pub use selector::{evaluate_candidate, evaluate_candidates};
+
+/// Scans `root` according to `criteria.recursive` and evaluates all discovered candidates.
+pub fn scan_and_select(
+    root: &Path,
+    criteria: &SelectionCriteria,
+) -> Result<SelectionReport, ScanError> {
+    let candidates = scan_directory(root, criteria.recursive)?;
+    Ok(evaluate_candidates(&candidates, criteria))
+}
