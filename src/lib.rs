@@ -4,6 +4,7 @@ pub mod model;
 pub mod raw_meta;
 pub mod scanner;
 pub mod selector;
+pub mod viewer;
 
 use std::path::Path;
 
@@ -37,6 +38,9 @@ pub use raw_meta::{
 };
 pub use scanner::{scan_directory, ScanError};
 pub use selector::{detect_duplicate_groups, evaluate_candidate, evaluate_candidates};
+pub use viewer::{
+    escape_html, render_selection_html, render_selection_html_with_options, ViewerOptions,
+};
 
 /// Scans `root` according to `criteria.recursive` and evaluates all discovered candidates.
 pub fn scan_and_select(

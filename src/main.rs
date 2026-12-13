@@ -4,8 +4,8 @@ use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use zorya_photo::{
-    extract_raw_metadata_from_file, plan_preview_export_path, scan_and_select, SelectionCriteria,
-    SelectionDecision, SelectionReport,
+    extract_raw_metadata_from_file, plan_preview_export_path, render_selection_html_with_options,
+    scan_and_select, SelectionCriteria, SelectionDecision, SelectionReport, ViewerOptions,
 };
 
 #[derive(Debug, Parser)]
@@ -49,6 +49,10 @@ struct Cli {
     /// Optional XMP subject/keyword required to keep a candidate (case-insensitive)
     #[arg(long, value_name = "SUBJECT")]
     require_subject: Option<String>,
+
+    /// Optional output path for writing a static self-contained HTML contact sheet
+    #[arg(long, value_name = "FILE")]
+    viewer_html: Option<PathBuf>,
 }
 
 #[derive(Debug, Default)]
@@ -90,6 +94,16 @@ fn main() -> ExitCode {
         None
     };
 
+    if let Some(viewer_path) = cli.viewer_html.as_deref() {
+        let viewer_options = ViewerOptions {
+            include_preview_thumbnails: cli.export_previews.is_some(),
+        };
+        if let Err(err) = write_viewer_html(&report, viewer_path, &viewer_options) {
+            eprintln!("error writing viewer HTML: {err}");
+            return ExitCode::FAILURE;
+        }
+    }
+
     if cli.json {
         match serde_json::to_string_pretty(&report) {
             Ok(json) => println!("{json}"),
@@ -106,9 +120,26 @@ fn main() -> ExitCode {
                 stats.exported, stats.skipped_no_preview, stats.skipped_existing
             );
         }
+        if let Some(viewer_path) = cli.viewer_html.as_deref() {
+            println!("Viewer HTML written: {}", viewer_path.display());
+        }
     }
 
     ExitCode::SUCCESS
+}
+
+fn write_viewer_html(
+    report: &SelectionReport,
+    output_path: &Path,
+    options: &ViewerOptions,
+) -> std::io::Result<()> {
+    if let Some(parent) = output_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
+    }
+    let html = render_selection_html_with_options(report, options);
+    fs::write(output_path, html)
 }
 
 /// Writes extracted embedded JPEG previews to `output_dir` using `<stem>_preview.jpg`.

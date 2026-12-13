@@ -683,3 +683,55 @@ fn scan_and_select_scores_mwg_face_regions_with_sidecar_precedence() {
         assert_eq!(&after, original, "fixture {name} must not be modified");
     }
 }
+
+#[test]
+fn cli_viewer_html_writes_self_contained_contact_sheet_without_mutating_sources() {
+    let temp = TempTestDir::new("viewer_html");
+    let source_dir = temp.path().join("source");
+    let out_dir = temp.path().join("out");
+    let viewer_path = out_dir.join("nested").join("contact_sheet.html");
+    fs::create_dir_all(&source_dir).expect("create source dir");
+
+    let valid_jpeg = synthetic_valid_8x8_jpeg();
+    let mut raw_a = vec![0x49, 0x49, 0x2A, 0x00];
+    raw_a.extend_from_slice(&valid_jpeg);
+    let sidecar_a =
+        br#"<x:xmpmeta><rdf:Description xmp:Rating="5" xmp:Label="Green"/></x:xmpmeta>"#.to_vec();
+
+    let fixtures: Vec<(&str, Vec<u8>)> = vec![
+        ("shot_01.CR3", raw_a),
+        ("shot_01.xmp", sidecar_a),
+        ("shot_02.dng", b"no-preview-dng".to_vec()),
+    ];
+    for (name, bytes) in &fixtures {
+        fs::write(source_dir.join(name), bytes).expect("write synthetic fixture");
+    }
+
+    let bin = env!("CARGO_BIN_EXE_zorya-photo");
+    let run = Command::new(bin)
+        .arg(&source_dir)
+        .arg("--export-previews")
+        .arg(&out_dir)
+        .arg("--viewer-html")
+        .arg(&viewer_path)
+        .output()
+        .expect("run CLI with --viewer-html");
+    assert!(run.status.success());
+    assert!(viewer_path.is_file(), "viewer HTML file must be created");
+
+    let html = fs::read_to_string(&viewer_path).expect("read viewer HTML");
+    assert!(html.starts_with("<!DOCTYPE html>"));
+    assert!(html.contains("shot_01.CR3"));
+    assert!(html.contains("<img src=\"shot_01_preview.jpg\""));
+    assert!(html.contains("No preview"));
+    assert!(html.contains("rating=5"));
+    assert!(!html.contains("<script"));
+
+    for (name, original) in &fixtures {
+        let after = fs::read(source_dir.join(name)).expect("re-read source fixture");
+        assert_eq!(
+            &after, original,
+            "source fixture {name} must not be modified"
+        );
+    }
+}
