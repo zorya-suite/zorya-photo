@@ -262,7 +262,9 @@ pub struct SidecarWriteErrorEntry {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct SelectionXmpWriteSummary {
     pub written: usize,
+    pub overwritten: usize,
     pub skipped_existing: usize,
+    pub skipped_backup_exists: usize,
     pub errors: usize,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub error_details: Vec<SidecarWriteErrorEntry>,

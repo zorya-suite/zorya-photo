@@ -1058,22 +1058,82 @@ pub fn write_sidecar_xmp_for_raw_atomic(
 ///
 /// Safety guarantees:
 /// - Never modifies or rewrites the original RAW/image file.
-/// - Never overwrites an existing `<stem>.xmp` (matched case-insensitively via
-///   [`find_sidecar_xmp_path`]); existing sidecars are skipped and counted in `skipped_existing`.
+/// - When `overwrite` is `false`, never overwrites an existing `<stem>.xmp` (matched
+///   case-insensitively via [`find_sidecar_xmp_path`]); existing sidecars are skipped and
+///   counted in `skipped_existing`.
+/// - When `overwrite` is `true` and `<stem>.xmp` already exists:
+///   1. Checks `<stem>.xmp.bak` in the same directory; if it already exists, skips the file
+///      entirely (never clobbers a backup) and counts `skipped_backup_exists`.
+///   2. Copies the existing sidecar bytes into `<stem>.xmp.bak` (`create_new(true)` + flush +
+///      `sync_all`). If backup creation fails, skips overwriting and counts an error.
+///   3. Only after a successful backup, atomically writes the new selection packet over the
+///      existing sidecar (`overwrite = true`) and counts `overwritten`.
 /// - Per-file write errors are collected non-fatally in `errors` / `error_details`.
 #[must_use]
-pub fn write_selection_sidecars(report: &SelectionReport) -> SelectionXmpWriteSummary {
+pub fn write_selection_sidecars(
+    report: &SelectionReport,
+    overwrite: bool,
+) -> SelectionXmpWriteSummary {
     let mut summary = SelectionXmpWriteSummary::default();
 
     for item in &report.items {
         let raw_path = &item.candidate.path;
-        if find_sidecar_xmp_path(raw_path).is_some() || raw_path.with_extension("xmp").exists() {
-            summary.skipped_existing += 1;
-            continue;
-        }
+        let existing_sidecar = find_sidecar_xmp_path(raw_path).or_else(|| {
+            let exact = raw_path.with_extension("xmp");
+            if exact.exists() {
+                Some(exact)
+            } else {
+                None
+            }
+        });
 
         let packet =
             build_selection_xmp_packet(item.candidate.effective_xmp_summary(), &item.decision);
+
+        if let Some(existing_path) = existing_sidecar {
+            if !overwrite {
+                summary.skipped_existing += 1;
+                continue;
+            }
+
+            let backup_path = raw_path.with_extension("xmp.bak");
+            if backup_path.exists() {
+                summary.skipped_backup_exists += 1;
+                continue;
+            }
+
+            match backup_existing_sidecar(&existing_path, &backup_path) {
+                Ok(()) => {}
+                Err(BackupError::BackupAlreadyExists) => {
+                    summary.skipped_backup_exists += 1;
+                    continue;
+                }
+                Err(BackupError::Io(err)) => {
+                    summary.errors += 1;
+                    summary.error_details.push(SidecarWriteErrorEntry {
+                        path: raw_path.clone(),
+                        message: format!(
+                            "failed to back up {} to {}: {err}",
+                            existing_path.display(),
+                            backup_path.display()
+                        ),
+                    });
+                    continue;
+                }
+            }
+
+            match write_sidecar_xmp_atomic(&existing_path, &packet, true) {
+                Ok(()) => summary.overwritten += 1,
+                Err(err) => {
+                    summary.errors += 1;
+                    summary.error_details.push(SidecarWriteErrorEntry {
+                        path: raw_path.clone(),
+                        message: err.to_string(),
+                    });
+                }
+            }
+            continue;
+        }
 
         match write_sidecar_xmp_for_raw_atomic(raw_path, &packet, false) {
             Ok(_) => summary.written += 1,
@@ -1089,6 +1149,46 @@ pub fn write_selection_sidecars(report: &SelectionReport) -> SelectionXmpWriteSu
     }
 
     summary
+}
+
+enum BackupError {
+    BackupAlreadyExists,
+    Io(std::io::Error),
+}
+
+fn backup_existing_sidecar(existing_path: &Path, backup_path: &Path) -> Result<(), BackupError> {
+    let mut src = File::open(existing_path).map_err(BackupError::Io)?;
+    let mut existing_bytes = Vec::new();
+    src.read_to_end(&mut existing_bytes)
+        .map_err(BackupError::Io)?;
+    drop(src);
+
+    let mut bak_file = match OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(backup_path)
+    {
+        Ok(f) => f,
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+            return Err(BackupError::BackupAlreadyExists);
+        }
+        Err(err) => return Err(BackupError::Io(err)),
+    };
+
+    let write_res = (|| -> std::io::Result<()> {
+        bak_file.write_all(&existing_bytes)?;
+        bak_file.flush()?;
+        bak_file.sync_all()?;
+        Ok(())
+    })();
+
+    if let Err(err) = write_res {
+        drop(bak_file);
+        let _ = fs::remove_file(backup_path);
+        return Err(BackupError::Io(err));
+    }
+
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1787,9 +1887,11 @@ mod tests {
             ],
         };
 
-        let summary = write_selection_sidecars(&report);
+        let summary = write_selection_sidecars(&report, false);
         assert_eq!(summary.written, 2);
+        assert_eq!(summary.overwritten, 0);
         assert_eq!(summary.skipped_existing, 1);
+        assert_eq!(summary.skipped_backup_exists, 0);
         assert_eq!(summary.errors, 1);
         assert_eq!(summary.error_details.len(), 1);
         assert_eq!(summary.error_details[0].path, missing_dir_raw);
@@ -1802,9 +1904,11 @@ mod tests {
         assert!(keep_xmp.contains(r#"xmp:Label="Green &amp; Pick""#));
         assert!(!keep_xmp.contains("zorya:rejectionReasons"));
 
-        // Verify Reject sidecar content.
+        // Verify Reject sidecar content (no Rating/Label when absent).
         let reject_xmp = fs::read_to_string(dir.join("reject_002.xmp")).expect("read reject xmp");
         assert!(reject_xmp.contains(r#"zorya:decision="Reject""#));
+        assert!(!reject_xmp.contains("xmp:Rating="));
+        assert!(!reject_xmp.contains("xmp:Label="));
         assert!(reject_xmp.contains(
             "<zorya:rejectionReasons><rdf:Seq><rdf:li>UnsupportedExtension</rdf:li><rdf:li>EmptyFile</rdf:li></rdf:Seq></zorya:rejectionReasons>"
         ));
@@ -1824,6 +1928,119 @@ mod tests {
             existing_xmp_bytes
         );
         assert!(!dir.join("existing_003.xmp").exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_selection_sidecars_overwrite_creates_backup_skips_existing_bak_and_writes_rating_label(
+    ) {
+        use crate::model::{EvaluatedPhoto, RejectionReason};
+
+        let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "zorya_photo_overwrite_bak_{}_{}",
+            std::process::id(),
+            seq
+        ));
+        fs::create_dir_all(&dir).expect("create temp dir");
+
+        // 1. Candidate with existing sidecar and NO backup yet -> should back up to .xmp.bak and overwrite.
+        let ov_raw = dir.join("ov_001.cr3");
+        let ov_raw_bytes = b"synthetic-ov-raw-bytes".to_vec();
+        fs::write(&ov_raw, &ov_raw_bytes).expect("write ov raw");
+        let ov_xmp = dir.join("ov_001.xmp");
+        let old_ov_xmp_bytes = b"old-sidecar-bytes-must-become-bak".to_vec();
+        fs::write(&ov_xmp, &old_ov_xmp_bytes).expect("write old ov xmp");
+
+        let mut ov_cand = make_raw_test_candidate(ov_raw.clone(), Some("cr3"), 1024);
+        ov_cand.sidecar_xmp_summary = Some(XmpSummary {
+            rating: Some(4),
+            label: Some(String::from("Blue")),
+            ..XmpSummary::default()
+        });
+
+        // 2. Candidate with existing sidecar AND pre-existing .xmp.bak -> must skip entirely.
+        let bak_raw = dir.join("bak_002.cr3");
+        let bak_raw_bytes = b"synthetic-bak-raw-bytes".to_vec();
+        fs::write(&bak_raw, &bak_raw_bytes).expect("write bak raw");
+        let bak_xmp = dir.join("bak_002.xmp");
+        let bak_xmp_bytes = b"current-sidecar-must-remain-untouched".to_vec();
+        fs::write(&bak_xmp, &bak_xmp_bytes).expect("write bak xmp");
+        let bak_file = dir.join("bak_002.xmp.bak");
+        let bak_file_bytes = b"preexisting-backup-must-not-be-clobbered".to_vec();
+        fs::write(&bak_file, &bak_file_bytes).expect("write bak file");
+        let bak_cand = make_raw_test_candidate(bak_raw.clone(), Some("cr3"), 1024);
+
+        // 3. Brand-new candidate with no sidecar -> written as new (no .bak), rating only (no label).
+        let new_raw = dir.join("new_003.dng");
+        let new_raw_bytes = b"synthetic-new-raw-bytes".to_vec();
+        fs::write(&new_raw, &new_raw_bytes).expect("write new raw");
+        let mut new_cand = make_raw_test_candidate(new_raw.clone(), Some("dng"), 1024);
+        new_cand.xmp_summary = Some(XmpSummary {
+            rating: Some(1),
+            label: None,
+            ..XmpSummary::default()
+        });
+
+        let report = SelectionReport {
+            total_scanned: 3,
+            kept: 2,
+            rejected: 1,
+            duplicate_group_count: 0,
+            duplicate_groups: Vec::new(),
+            burst_group_count: 0,
+            burst_groups: Vec::new(),
+            selection_xmp_write: None,
+            items: vec![
+                EvaluatedPhoto {
+                    candidate: ov_cand,
+                    decision: SelectionDecision::Keep,
+                },
+                EvaluatedPhoto {
+                    candidate: bak_cand,
+                    decision: SelectionDecision::Keep,
+                },
+                EvaluatedPhoto {
+                    candidate: new_cand,
+                    decision: SelectionDecision::Reject(vec![RejectionReason::XmpFilterMismatch]),
+                },
+            ],
+        };
+
+        let summary = write_selection_sidecars(&report, true);
+        assert_eq!(summary.written, 1);
+        assert_eq!(summary.overwritten, 1);
+        assert_eq!(summary.skipped_existing, 0);
+        assert_eq!(summary.skipped_backup_exists, 1);
+        assert_eq!(summary.errors, 0);
+
+        // Verify .xmp.bak is byte-identical to old sidecar and new sidecar has decision + Rating/Label.
+        assert_eq!(
+            fs::read(dir.join("ov_001.xmp.bak")).expect("read ov bak"),
+            old_ov_xmp_bytes
+        );
+        let new_ov_xmp = fs::read_to_string(&ov_xmp).expect("read overwritten ov xmp");
+        assert!(new_ov_xmp.contains(r#"zorya:decision="Keep""#));
+        assert!(new_ov_xmp.contains(r#"xmp:Rating="4""#));
+        assert!(new_ov_xmp.contains(r#"xmp:Label="Blue""#));
+
+        // Verify pre-existing .bak caused skip: both sidecar and .bak untouched.
+        assert_eq!(fs::read(&bak_xmp).expect("read bak xmp"), bak_xmp_bytes);
+        assert_eq!(fs::read(&bak_file).expect("read bak file"), bak_file_bytes);
+
+        // Verify new candidate written without .bak, Rating present, Label absent.
+        assert!(!dir.join("new_003.xmp.bak").exists());
+        let new_xmp = fs::read_to_string(dir.join("new_003.xmp")).expect("read new xmp");
+        assert!(new_xmp.contains(r#"zorya:decision="Reject""#));
+        assert!(new_xmp.contains(r#"xmp:Rating="1""#));
+        assert!(!new_xmp.contains("xmp:Label="));
+        assert!(new_xmp.contains("<rdf:li>XmpFilterMismatch</rdf:li>"));
+
+        // Verify all RAW files remain byte-for-byte unchanged.
+        assert_eq!(fs::read(&ov_raw).expect("read ov raw"), ov_raw_bytes);
+        assert_eq!(fs::read(&bak_raw).expect("read bak raw"), bak_raw_bytes);
+        assert_eq!(fs::read(&new_raw).expect("read new raw"), new_raw_bytes);
 
         let _ = fs::remove_dir_all(&dir);
     }

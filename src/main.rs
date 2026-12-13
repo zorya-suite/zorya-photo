@@ -58,6 +58,10 @@ struct Cli {
     /// Opt-in: write <stem>.xmp selection decision sidecars next to candidates (never overwrites existing)
     #[arg(long)]
     write_selection_xmp: bool,
+
+    /// Opt-in (requires --write-selection-xmp): back up existing <stem>.xmp to <stem>.xmp.bak and overwrite
+    #[arg(long)]
+    overwrite_selection_xmp: bool,
 }
 
 #[derive(Debug, Default)]
@@ -69,6 +73,11 @@ struct ExportStats {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    if cli.overwrite_selection_xmp && !cli.write_selection_xmp {
+        eprintln!("error: --overwrite-selection-xmp requires --write-selection-xmp");
+        return ExitCode::FAILURE;
+    }
+
     let criteria = SelectionCriteria {
         min_bytes: cli.min_bytes,
         max_bytes: cli.max_bytes,
@@ -88,7 +97,7 @@ fn main() -> ExitCode {
     };
 
     if cli.write_selection_xmp {
-        let xmp_summary = write_selection_sidecars(&report);
+        let xmp_summary = write_selection_sidecars(&report, cli.overwrite_selection_xmp);
         for err_entry in &xmp_summary.error_details {
             eprintln!(
                 "warning: failed to write selection XMP for {}: {}",
@@ -133,8 +142,12 @@ fn main() -> ExitCode {
         print_human_report(&report);
         if let Some(xmp_stats) = report.selection_xmp_write.as_ref() {
             println!(
-                "Selection XMP sidecars: written: {} | skipped-existing: {} | errors: {}",
-                xmp_stats.written, xmp_stats.skipped_existing, xmp_stats.errors
+                "Selection XMP sidecars: written: {} | overwritten: {} | skipped-existing: {} | skipped-backup-exists: {} | errors: {}",
+                xmp_stats.written,
+                xmp_stats.overwritten,
+                xmp_stats.skipped_existing,
+                xmp_stats.skipped_backup_exists,
+                xmp_stats.errors
             );
         }
         if let Some(stats) = export_stats {
