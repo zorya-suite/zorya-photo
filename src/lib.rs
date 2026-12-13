@@ -1,3 +1,4 @@
+pub mod csv_export;
 pub mod eyes;
 pub mod focus;
 pub mod model;
@@ -7,6 +8,11 @@ pub mod selector;
 pub mod viewer;
 
 use std::path::Path;
+
+pub use csv_export::{
+    escape_csv_field, render_selection_csv, write_selection_csv, CsvExportError,
+    SELECTION_CSV_HEADER,
+};
 
 #[cfg(feature = "ml-eyes")]
 pub use eyes::TractEyeAnalyzer;

@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use zorya_photo::{
     extract_raw_metadata_from_file, plan_preview_export_path, render_selection_html_with_options,
-    scan_and_select, write_selection_sidecars, SelectionCriteria, SelectionDecision,
-    SelectionReport, ViewerOptions,
+    scan_and_select, write_selection_csv, write_selection_sidecars, SelectionCriteria,
+    SelectionDecision, SelectionReport, ViewerOptions,
 };
 
 #[derive(Debug, Parser)]
@@ -62,6 +62,10 @@ struct Cli {
     /// Opt-in (requires --write-selection-xmp): back up existing <stem>.xmp to <stem>.xmp.bak and overwrite
     #[arg(long)]
     overwrite_selection_xmp: bool,
+
+    /// Optional output path for writing the selection report as RFC 4180 CSV (never overwrites existing)
+    #[arg(long, value_name = "FILE")]
+    selection_csv: Option<PathBuf>,
 }
 
 #[derive(Debug, Default)]
@@ -130,6 +134,18 @@ fn main() -> ExitCode {
         }
     }
 
+    let csv_written = if let Some(csv_path) = cli.selection_csv.as_deref() {
+        match write_selection_csv(&report, csv_path) {
+            Ok(rows) => Some((csv_path, rows)),
+            Err(err) => {
+                eprintln!("error writing selection CSV: {err}");
+                return ExitCode::FAILURE;
+            }
+        }
+    } else {
+        None
+    };
+
     if cli.json {
         match serde_json::to_string_pretty(&report) {
             Ok(json) => println!("{json}"),
@@ -158,6 +174,12 @@ fn main() -> ExitCode {
         }
         if let Some(viewer_path) = cli.viewer_html.as_deref() {
             println!("Viewer HTML written: {}", viewer_path.display());
+        }
+        if let Some((csv_path, rows)) = csv_written {
+            println!(
+                "Selection CSV written: {} ({rows} rows)",
+                csv_path.display()
+            );
         }
     }
 
