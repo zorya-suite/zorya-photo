@@ -1,7 +1,11 @@
 use crate::model::{normalize_extension, EmbeddedJpegPreviewInfo, XmpSummary};
-use std::fs::File;
-use std::io::Read;
-use std::path::Path;
+use std::fmt;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static TEMP_WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Known camera RAW file extensions checked for embedded preview and XMP metadata.
 pub const RAW_EXTENSIONS: &[&str] = &[
@@ -523,6 +527,212 @@ pub fn plan_preview_export_path(
     preview_export_filename(source_path).map(|name| output_dir.join(name))
 }
 
+/// Errors produced when atomically writing an XMP sidecar file.
+#[derive(Debug)]
+pub enum XmpWriteError {
+    InvalidTargetPath(PathBuf),
+    TargetAlreadyExists(PathBuf),
+    Io {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+}
+
+impl fmt::Display for XmpWriteError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidTargetPath(path) => {
+                write!(
+                    f,
+                    "invalid sidecar XMP target path (expected <stem>.xmp): {}",
+                    path.display()
+                )
+            }
+            Self::TargetAlreadyExists(path) => {
+                write!(
+                    f,
+                    "sidecar XMP target already exists and overwrite is disabled: {}",
+                    path.display()
+                )
+            }
+            Self::Io { path, source } => {
+                write!(f, "I/O error writing sidecar {}: {source}", path.display())
+            }
+        }
+    }
+}
+
+impl std::error::Error for XmpWriteError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io { source, .. } => Some(source),
+            Self::InvalidTargetPath(_) | Self::TargetAlreadyExists(_) => None,
+        }
+    }
+}
+
+/// Escapes special XML characters (`&`, `<`, `>`, `"`, `'`) for safe attribute and element text.
+#[must_use]
+pub fn escape_xml(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// Builds a well-formed XMP packet string from [`XmpSummary`] fields with XML escaping.
+#[must_use]
+pub fn build_xmp_packet(summary: &XmpSummary) -> String {
+    let mut attrs = String::new();
+    if let Some(rating) = summary.rating {
+        attrs.push_str(&format!(r#" xmp:Rating="{rating}""#));
+    }
+    if let Some(label) = summary.label.as_deref() {
+        attrs.push_str(&format!(r#" xmp:Label="{}""#, escape_xml(label)));
+    }
+
+    let mut body = String::new();
+    if let Some(title) = summary.title.as_deref() {
+        body.push_str(&format!(
+            "\n      <dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">{}</rdf:li></rdf:Alt></dc:title>",
+            escape_xml(title)
+        ));
+    }
+    if !summary.subjects.is_empty() {
+        body.push_str("\n      <dc:subject><rdf:Bag>");
+        for subject in &summary.subjects {
+            body.push_str(&format!("<rdf:li>{}</rdf:li>", escape_xml(subject)));
+        }
+        body.push_str("</rdf:Bag></dc:subject>");
+    }
+
+    if body.is_empty() {
+        format!(
+            "<?xpacket begin=\"\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n\
+<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n  \
+<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n    \
+<rdf:Description xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\"{attrs}/>\n  \
+</rdf:RDF>\n\
+</x:xmpmeta>\n\
+<?xpacket end=\"w\"?>\n"
+        )
+    } else {
+        format!(
+            "<?xpacket begin=\"\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n\
+<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n  \
+<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n    \
+<rdf:Description xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\"{attrs}>{body}\n    \
+</rdf:Description>\n  \
+</rdf:RDF>\n\
+</x:xmpmeta>\n\
+<?xpacket end=\"w\"?>\n"
+        )
+    }
+}
+
+/// Atomically writes `xmp_content` to `sidecar_path` (must have a `.xmp` extension).
+///
+/// - When `overwrite` is `false`, refuses to overwrite if `sidecar_path` already exists,
+///   returning [`XmpWriteError::TargetAlreadyExists`].
+/// - Writes the full payload to a unique temporary file in the **same directory** as
+///   `sidecar_path` (`create_new(true)`), flushes and calls `sync_all()`, then atomically
+///   renames (`fs::rename`) over `sidecar_path`.
+/// - On any error, removes the temporary file best-effort so no partial target remains.
+pub fn write_sidecar_xmp_atomic(
+    sidecar_path: &Path,
+    xmp_content: &str,
+    overwrite: bool,
+) -> Result<(), XmpWriteError> {
+    let ext = sidecar_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(normalize_extension);
+    if ext.as_deref() != Some("xmp") {
+        return Err(XmpWriteError::InvalidTargetPath(sidecar_path.to_path_buf()));
+    }
+
+    let file_name = sidecar_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| XmpWriteError::InvalidTargetPath(sidecar_path.to_path_buf()))?;
+
+    let parent = match sidecar_path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+
+    if !overwrite && sidecar_path.exists() {
+        return Err(XmpWriteError::TargetAlreadyExists(
+            sidecar_path.to_path_buf(),
+        ));
+    }
+
+    let seq = TEMP_WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = parent.join(format!("{file_name}.tmp.{}.{seq}", std::process::id()));
+
+    let result = (|| -> Result<(), XmpWriteError> {
+        let mut tmp_file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)
+            .map_err(|source| XmpWriteError::Io {
+                path: tmp_path.clone(),
+                source,
+            })?;
+
+        tmp_file
+            .write_all(xmp_content.as_bytes())
+            .map_err(|source| XmpWriteError::Io {
+                path: tmp_path.clone(),
+                source,
+            })?;
+        tmp_file.flush().map_err(|source| XmpWriteError::Io {
+            path: tmp_path.clone(),
+            source,
+        })?;
+        tmp_file.sync_all().map_err(|source| XmpWriteError::Io {
+            path: tmp_path.clone(),
+            source,
+        })?;
+        drop(tmp_file);
+
+        fs::rename(&tmp_path, sidecar_path).map_err(|source| XmpWriteError::Io {
+            path: sidecar_path.to_path_buf(),
+            source,
+        })?;
+
+        Ok(())
+    })();
+
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp_path);
+    }
+
+    result
+}
+
+/// Plans `<stem>.xmp` for `raw_path` and atomically writes `xmp_content` without touching `raw_path`.
+pub fn write_sidecar_xmp_for_raw_atomic(
+    raw_path: &Path,
+    xmp_content: &str,
+    overwrite: bool,
+) -> Result<PathBuf, XmpWriteError> {
+    if raw_path.file_stem().is_none() {
+        return Err(XmpWriteError::InvalidTargetPath(raw_path.to_path_buf()));
+    }
+    let sidecar_path = raw_path.with_extension("xmp");
+    write_sidecar_xmp_atomic(&sidecar_path, xmp_content, overwrite)?;
+    Ok(sidecar_path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -871,5 +1081,107 @@ mod tests {
             extract_raw_metadata_from_bytes(b"no-preview").preview_hash,
             None
         );
+    }
+
+    #[test]
+    fn build_xmp_packet_escapes_special_chars_and_round_trips() {
+        let summary = XmpSummary {
+            rating: Some(5),
+            label: Some(String::from(r#"Green & "Top" <Pick>"#)),
+            title: Some(String::from("Ridge & Valley's <Dawn>")),
+            subjects: vec![String::from("rock & sky"), String::from("alpine's")],
+        };
+
+        let packet = build_xmp_packet(&summary);
+        assert!(packet.contains("&amp;"));
+        assert!(packet.contains("&lt;"));
+        assert!(packet.contains("&gt;"));
+        assert!(packet.contains("&quot;"));
+        assert!(packet.contains("&apos;"));
+
+        let parsed = parse_xmp_summary(&packet).expect("generated XMP should parse back");
+        assert_eq!(parsed, summary);
+    }
+
+    #[test]
+    fn atomic_sidecar_write_preserves_raw_respects_overwrite_and_cleans_temp_on_failure() {
+        let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "zorya_photo_atomic_xmp_{}_{}",
+            std::process::id(),
+            seq
+        ));
+        fs::create_dir_all(&dir).expect("create temp dir");
+
+        let raw_path = dir.join("shot_001.CR3");
+        let raw_bytes = b"synthetic-cr3-must-never-change".to_vec();
+        fs::write(&raw_path, &raw_bytes).expect("write synthetic raw");
+
+        let first_xmp = build_xmp_packet(&XmpSummary {
+            rating: Some(4),
+            label: Some(String::from("Blue")),
+            ..XmpSummary::default()
+        });
+
+        // 1. Successful atomic write.
+        let sidecar_path =
+            write_sidecar_xmp_for_raw_atomic(&raw_path, &first_xmp, false).expect("write sidecar");
+        assert_eq!(sidecar_path, dir.join("shot_001.xmp"));
+        assert_eq!(
+            fs::read_to_string(&sidecar_path).expect("read sidecar"),
+            first_xmp
+        );
+        assert_eq!(
+            fs::read(&raw_path).expect("re-read raw"),
+            raw_bytes,
+            "RAW file must remain byte-for-byte unchanged"
+        );
+
+        // 2. Refuses overwrite when overwrite == false and preserves existing content.
+        let second_xmp = build_xmp_packet(&XmpSummary {
+            rating: Some(5),
+            label: Some(String::from("Green")),
+            ..XmpSummary::default()
+        });
+        let refuse = write_sidecar_xmp_atomic(&sidecar_path, &second_xmp, false)
+            .expect_err("must refuse overwrite when overwrite=false");
+        assert!(matches!(refuse, XmpWriteError::TargetAlreadyExists(p) if p == sidecar_path));
+        assert_eq!(
+            fs::read_to_string(&sidecar_path).expect("re-read existing sidecar"),
+            first_xmp
+        );
+
+        // 3. Replaces atomically when overwrite == true.
+        write_sidecar_xmp_atomic(&sidecar_path, &second_xmp, true)
+            .expect("overwrite=true should replace sidecar");
+        assert_eq!(
+            fs::read_to_string(&sidecar_path).expect("read overwritten sidecar"),
+            second_xmp
+        );
+
+        // 4. Rejects non-.xmp target path.
+        let invalid = write_sidecar_xmp_atomic(&raw_path, &second_xmp, true)
+            .expect_err("must reject non-xmp path");
+        assert!(matches!(invalid, XmpWriteError::InvalidTargetPath(p) if p == raw_path));
+
+        // 5. Induced rename failure (target path is a directory) cleans up temporary file.
+        let dir_target = dir.join("blocked.xmp");
+        fs::create_dir_all(&dir_target).expect("create blocking directory");
+        let rename_err = write_sidecar_xmp_atomic(&dir_target, &second_xmp, true)
+            .expect_err("renaming over directory must fail");
+        assert!(matches!(rename_err, XmpWriteError::Io { .. }));
+
+        // Verify no stray .tmp. files remain in dir.
+        let leftover_temps: Vec<_> = fs::read_dir(&dir)
+            .expect("read dir")
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
+            .collect();
+        assert!(
+            leftover_temps.is_empty(),
+            "no temp files should remain after write or failure"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
