@@ -10,9 +10,13 @@ use std::path::Path;
 #[cfg(feature = "ml-eyes")]
 pub use eyes::TractEyeAnalyzer;
 pub use eyes::{
-    analyze_with_fallback, compute_eye_aspect_ratio, validate_eye_state_tag, EyeAnalysisReport,
+    analyze_with_fallback, compute_eye_aspect_ratio, expected_yunet_output_shapes,
+    preprocess_luma_to_yunet_nchw, sha256_hex, validate_eye_state_tag,
+    validate_yunet_output_shapes, verify_file_sha256_hex, verify_sha256_hex, EyeAnalysisReport,
     EyeAnalyzer, EyeError, EyeLandmarkPoint, EyeObservation, EyeState, ManualEyeAnnotation,
-    DEFAULT_EYE_AR_OPEN_THRESHOLD,
+    DEFAULT_EYE_AR_OPEN_THRESHOLD, YUNET_2023MAR_BYTES, YUNET_2023MAR_COMMIT,
+    YUNET_2023MAR_FILENAME, YUNET_2023MAR_LICENSE, YUNET_2023MAR_SHA256, YUNET_2023MAR_URL,
+    YUNET_DEFAULT_INPUT_SIZE,
 };
 pub use focus::{
     compute_grayscale_focus_score, compute_jpeg_preview_focus_score, compute_region_focus_score,

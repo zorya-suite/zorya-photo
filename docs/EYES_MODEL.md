@@ -43,6 +43,18 @@ This document records the license validation and architectural boundary for eye/
   - Exposes `TractEyeAnalyzer::from_onnx_path(path)` which validates file existence, loads the ONNX graph, and checks 4D NCHW input rank.
   - `TractEyeAnalyzer::analyze_luma_checked` returns `EyeError::UnsupportedModelLayout` (and `EyeAnalyzer::analyze_luma` returns `None`) rather than faking detections.
 
+### Pinned `Option B` Candidate Weights (Not Bundled in Git)
+
+Verified directly from `opencv/opencv_zoo` at commit `48b10fa505aeb51fbd127fc60a5c660040e823b7`:
+
+- **Filename:** `face_detection_yunet_2023mar.onnx`
+- **Source URL:** `https://github.com/opencv/opencv_zoo/raw/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/face_detection_yunet/face_detection_yunet_2023mar.onnx`
+- **License:** `MIT` (Copyright (c) 2020 Shiqi Yu, verified in `models/face_detection_yunet/LICENSE`)
+- **Byte size:** `232589` bytes (from GitHub LFS pointer)
+- **SHA-256:** `8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4`
+- **Input contract:** `[1, 3, H, W]` NCHW `f32` in `[0.0, 255.0]` (`H=W=320` default per `yunet.py`, or `640`)
+- **Expected output layout (12 tensors across strides 8, 16, 32):** `cls_{8,16,32}` `[1, N_s, 1]`, `obj_{8,16,32}` `[1, N_s, 1]`, `bbox_{8,16,32}` `[1, N_s, 4]`, `kps_{8,16,32}` `[1, N_s, 10]`
+
 ### Remaining Blocker Before Real ML Eye Detection
-1. Supply and pin a specific, license-validated `.onnx` weights artifact (e.g. a pinned `opencv_zoo` `face_detection_yunet` commit + SHA-256, or a pinned Apache-2.0 6-point/mesh eye-landmark ONNX model) along with its exact input preprocessing and output tensor decoding contract.
-2. No `.onnx` weights are bundled in the repository or downloaded at runtime/test-time.
+1. Live `tract` execution against `face_detection_yunet_2023mar.onnx` (and secondary 6-point eye-landmark / EAR inference on the detected eye crops) requires a network environment where `tract-onnx` and the LFS `.onnx` binary can be fetched and tested.
+2. No `.onnx` weights are committed in the repository or downloaded at runtime/test-time.
