@@ -1,3 +1,4 @@
+use crate::focus::FocusScore;
 use serde::Serialize;
 use std::fmt;
 use std::path::PathBuf;
@@ -52,7 +53,7 @@ impl XmpSummary {
 ///
 /// Embedded XMP (`embedded_xmp`, `xmp_summary`) and sidecar XMP (`sidecar_xmp`,
 /// `sidecar_xmp_summary`) are stored separately so neither silently overwrites the other.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct PhotoCandidate {
     pub path: PathBuf,
     pub file_name: String,
@@ -62,6 +63,8 @@ pub struct PhotoCandidate {
     pub embedded_preview: Option<EmbeddedJpegPreviewInfo>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preview_hash: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub focus_score: Option<FocusScore>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub embedded_xmp: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -180,7 +183,7 @@ impl SelectionDecision {
 }
 
 /// A candidate paired with its evaluation decision.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct EvaluatedPhoto {
     pub candidate: PhotoCandidate,
     pub decision: SelectionDecision,
@@ -195,7 +198,7 @@ pub struct DuplicateGroup {
 }
 
 /// Structured summary of a selection pass across a set of candidates.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SelectionReport {
     pub total_scanned: usize,
     pub kept: usize,
@@ -221,6 +224,7 @@ mod tests {
             byte_size: 1024,
             embedded_preview: None,
             preview_hash: None,
+            focus_score: None,
             embedded_xmp: None,
             xmp_summary: None,
             sidecar_xmp: None,

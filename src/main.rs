@@ -168,6 +168,12 @@ fn print_human_report(report: &SelectionReport) {
         if let Some(preview) = item.candidate.embedded_preview {
             extras.push(format!("preview: {} bytes", preview.byte_len));
         }
+        if let Some(focus) = item.candidate.focus_score {
+            extras.push(format!(
+                "preview_focus: {:.2} ({}x{})",
+                focus.score, focus.width, focus.height
+            ));
+        }
         if let Some(xmp) = item.candidate.embedded_xmp.as_deref() {
             extras.push(format!("xmp: {} bytes", xmp.len()));
         }

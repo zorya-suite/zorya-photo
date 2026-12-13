@@ -502,3 +502,97 @@ fn scan_and_select_and_cli_report_duplicate_preview_groups_read_only() {
         assert_eq!(&after, original, "fixture {name} must not be modified");
     }
 }
+
+fn synthetic_valid_8x8_jpeg() -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&[0xFF, 0xD8]);
+    out.extend_from_slice(&[
+        0xFF, 0xE0, 0x00, 0x10, b'J', b'F', b'I', b'F', 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00,
+        0x01, 0x00, 0x00,
+    ]);
+    out.extend_from_slice(&[0xFF, 0xDB, 0x00, 0x43, 0x00, 1_u8]);
+    out.extend_from_slice(&[127_u8; 63]);
+    out.extend_from_slice(&[
+        0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x08, 0x00, 0x08, 0x01, 0x01, 0x11, 0x00,
+    ]);
+    out.extend_from_slice(&[
+        0xFF, 0xC4, 0x00, 0x14, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    ]);
+    out.extend_from_slice(&[
+        0xFF, 0xC4, 0x00, 0x15, 0x10, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01,
+    ]);
+    out.extend_from_slice(&[0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00]);
+    // Textured 8x8 block (DC=0, AC(0,1)=+1, EOB).
+    out.extend_from_slice(&[0x2B, 0xFF, 0xD9]);
+    out
+}
+
+#[test]
+fn scan_and_select_computes_optional_focus_score_from_decoded_jpeg_preview() {
+    let temp = TempTestDir::new("preview_luma_focus");
+    let root = temp.path();
+
+    let valid_jpeg = synthetic_valid_8x8_jpeg();
+    let mut raw_with_valid_preview = vec![0x49, 0x49, 0x2A, 0x00];
+    raw_with_valid_preview.extend_from_slice(&valid_jpeg);
+
+    // Structurally framed SOI..EOI with invalid JPEG payload (cannot be decoded by zune-jpeg).
+    let undecodable_jpeg = synthetic_jpeg(b"not_valid_huffman_scan_data");
+    let mut raw_with_bad_preview = vec![0x4D, 0x4D, 0x00, 0x2A];
+    raw_with_bad_preview.extend_from_slice(&undecodable_jpeg);
+
+    let raw_no_preview = b"synthetic-raw-without-preview".to_vec();
+
+    let fixtures: Vec<(&str, Vec<u8>)> = vec![
+        ("valid_preview.CR3", raw_with_valid_preview),
+        ("bad_preview.dng", raw_with_bad_preview),
+        ("no_preview.dng", raw_no_preview),
+    ];
+    for (name, bytes) in &fixtures {
+        fs::write(root.join(name), bytes).expect("write synthetic fixture");
+    }
+
+    let report = scan_and_select(root, &SelectionCriteria::default())
+        .expect("scan_and_select should succeed");
+
+    // Candidates with undecodable or missing previews are NEVER rejected for focus_score == None.
+    assert_eq!(report.total_scanned, 3);
+    assert_eq!(report.kept, 3);
+    assert_eq!(report.rejected, 0);
+
+    let by_name: HashMap<&str, _> = report
+        .items
+        .iter()
+        .map(|item| (item.candidate.file_name.as_str(), &item.candidate))
+        .collect();
+
+    let valid_focus = by_name["valid_preview.CR3"]
+        .focus_score
+        .expect("valid synthetic JPEG preview should produce focus_score");
+    assert_eq!(valid_focus.width, 8);
+    assert_eq!(valid_focus.height, 8);
+    assert!(valid_focus.score > 0.0);
+
+    assert_eq!(by_name["bad_preview.dng"].focus_score, None);
+    assert_eq!(by_name["no_preview.dng"].focus_score, None);
+
+    let json = serde_json::to_string_pretty(&report).expect("serialize report");
+    assert!(json.contains("\"focus_score\""));
+
+    let bin = env!("CARGO_BIN_EXE_zorya-photo");
+    let human = Command::new(bin)
+        .arg(root)
+        .output()
+        .expect("run CLI preview focus");
+    assert!(human.status.success());
+    let stdout = String::from_utf8(human.stdout).expect("stdout utf8");
+    assert!(stdout.contains("preview_focus:"));
+
+    // Originals remain byte-for-byte unmodified.
+    for (name, original) in &fixtures {
+        let after = fs::read(root.join(name)).expect("re-read fixture");
+        assert_eq!(&after, original, "fixture {name} must not be modified");
+    }
+}

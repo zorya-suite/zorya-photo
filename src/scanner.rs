@@ -87,19 +87,21 @@ fn collect_entries(
             let is_non_empty_raw =
                 byte_size > 0 && extension.as_deref().is_some_and(is_raw_extension);
 
-            let (embedded_preview, preview_hash, embedded_xmp, xmp_summary) = if is_non_empty_raw {
-                match extract_raw_metadata_from_file(&path) {
-                    Ok(raw) => (
-                        raw.jpeg_preview.map(|p| p.summary()),
-                        raw.preview_hash,
-                        raw.xmp,
-                        raw.xmp_summary,
-                    ),
-                    Err(_) => (None, None, None, None),
-                }
-            } else {
-                (None, None, None, None)
-            };
+            let (embedded_preview, preview_hash, focus_score, embedded_xmp, xmp_summary) =
+                if is_non_empty_raw {
+                    match extract_raw_metadata_from_file(&path) {
+                        Ok(raw) => (
+                            raw.jpeg_preview.map(|p| p.summary()),
+                            raw.preview_hash,
+                            raw.focus_score,
+                            raw.xmp,
+                            raw.xmp_summary,
+                        ),
+                        Err(_) => (None, None, None, None, None),
+                    }
+                } else {
+                    (None, None, None, None, None)
+                };
 
             let (sidecar_xmp, sidecar_xmp_summary) = if is_non_empty_raw {
                 let sidecar = extract_sidecar_xmp_for_raw(&path);
@@ -115,6 +117,7 @@ fn collect_entries(
                 byte_size,
                 embedded_preview,
                 preview_hash,
+                focus_score,
                 embedded_xmp,
                 xmp_summary,
                 sidecar_xmp,

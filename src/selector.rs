@@ -173,6 +173,7 @@ mod tests {
             byte_size,
             embedded_preview: None,
             preview_hash: None,
+            focus_score: None,
             embedded_xmp: None,
             xmp_summary: None,
             sidecar_xmp: None,

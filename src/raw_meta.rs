@@ -1,3 +1,4 @@
+use crate::focus::{compute_jpeg_preview_focus_score, FocusScore};
 use crate::model::{normalize_extension, EmbeddedJpegPreviewInfo, XmpSummary};
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
@@ -66,10 +67,11 @@ pub fn fnv1a_64(bytes: &[u8]) -> u64 {
 }
 
 /// Read-only metadata extracted from a RAW file without decoding sensor data.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct RawMetadata {
     pub jpeg_preview: Option<EmbeddedJpegPreview>,
     pub preview_hash: Option<u64>,
+    pub focus_score: Option<FocusScore>,
     pub xmp: Option<String>,
     pub xmp_summary: Option<XmpSummary>,
 }
@@ -177,11 +179,15 @@ pub fn extract_raw_metadata_from_bytes(bytes: &[u8]) -> RawMetadata {
     let preview_hash = jpeg_preview
         .as_ref()
         .map(EmbeddedJpegPreview::fnv1a_64_hash);
+    let focus_score = jpeg_preview
+        .as_ref()
+        .and_then(|preview| compute_jpeg_preview_focus_score(&preview.bytes));
     let xmp = extract_embedded_xmp(bytes);
     let xmp_summary = xmp.as_deref().and_then(parse_xmp_summary);
     RawMetadata {
         jpeg_preview,
         preview_hash,
+        focus_score,
         xmp,
         xmp_summary,
     }
