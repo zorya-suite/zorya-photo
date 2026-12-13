@@ -37,6 +37,18 @@ struct Cli {
     /// Optional output directory for writing extracted embedded JPEG previews
     #[arg(long, value_name = "DIR")]
     export_previews: Option<PathBuf>,
+
+    /// Optional minimum inclusive XMP rating required to keep a candidate
+    #[arg(long, allow_negative_numbers = true)]
+    min_rating: Option<i8>,
+
+    /// Optional XMP label required to keep a candidate (case-insensitive)
+    #[arg(long, value_name = "LABEL")]
+    require_label: Option<String>,
+
+    /// Optional XMP subject/keyword required to keep a candidate (case-insensitive)
+    #[arg(long, value_name = "SUBJECT")]
+    require_subject: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -52,6 +64,9 @@ fn main() -> ExitCode {
         min_bytes: cli.min_bytes,
         max_bytes: cli.max_bytes,
         recursive: cli.recursive,
+        min_rating: cli.min_rating,
+        required_label: cli.require_label,
+        required_subject: cli.require_subject,
         ..SelectionCriteria::default()
     };
 

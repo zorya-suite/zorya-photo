@@ -337,3 +337,91 @@ fn cli_export_previews_writes_to_output_dir_without_overwriting_or_mutating_sour
         );
     }
 }
+
+#[test]
+fn scan_and_select_and_cli_apply_xmp_filters_with_sidecar_precedence() {
+    let temp = TempTestDir::new("xmp_filters");
+    let root = temp.path();
+
+    // 1. Keep: embedded rating=1, sidecar overrides to rating=5, label=Green, subject=alpine.
+    let mut keep_raw = vec![0x49, 0x49, 0x2A, 0x00];
+    keep_raw.extend_from_slice(
+        br#"<x:xmpmeta><rdf:Description xmp:Rating="1" xmp:Label="Red"/></x:xmpmeta>"#,
+    );
+    let keep_sidecar = br#"<x:xmpmeta><rdf:Description xmp:Rating="5" xmp:Label="Green"><dc:subject><rdf:Bag><rdf:li>alpine</rdf:li></rdf:Bag></dc:subject></rdf:Description></x:xmpmeta>"#
+        .to_vec();
+
+    // 2. Reject: embedded rating=3 < min_rating 4.
+    let mut low_rating_raw = vec![0x49, 0x49, 0x2A, 0x00];
+    low_rating_raw.extend_from_slice(
+        br#"<x:xmpmeta><rdf:Description xmp:Rating="3" xmp:Label="Green"><dc:subject><rdf:Bag><rdf:li>alpine</rdf:li></rdf:Bag></dc:subject></rdf:Description></x:xmpmeta>"#,
+    );
+
+    // 3. Reject: no XMP at all when XMP filters are enabled.
+    let plain_jpg = synthetic_jpeg(b"no_xmp_here");
+
+    let fixtures: Vec<(&str, Vec<u8>)> = vec![
+        ("keep_shot.CR3", keep_raw),
+        ("keep_shot.xmp", keep_sidecar),
+        ("low_rating.dng", low_rating_raw),
+        ("plain.jpg", plain_jpg),
+    ];
+    for (name, bytes) in &fixtures {
+        fs::write(root.join(name), bytes).expect("write synthetic fixture");
+    }
+
+    let criteria = SelectionCriteria {
+        min_rating: Some(4),
+        required_label: Some(String::from("green")),
+        required_subject: Some(String::from("ALPINE")),
+        ..SelectionCriteria::default()
+    };
+    let report = scan_and_select(root, &criteria).expect("scan_and_select with XMP filters");
+    assert_eq!(report.total_scanned, 4);
+    assert_eq!(report.kept, 1);
+    assert_eq!(report.rejected, 3);
+    assert_eq!(report.total_scanned, report.kept + report.rejected);
+
+    // Verify CLI human & JSON output with --min-rating, --require-label, --require-subject.
+    let bin = env!("CARGO_BIN_EXE_zorya-photo");
+    let human = Command::new(bin)
+        .arg(root)
+        .args([
+            "--min-rating",
+            "4",
+            "--require-label",
+            "green",
+            "--require-subject",
+            "ALPINE",
+        ])
+        .output()
+        .expect("run CLI with XMP filters");
+    assert!(human.status.success());
+    let human_stdout = String::from_utf8(human.stdout).expect("human stdout utf8");
+    assert!(human_stdout.contains("Scanned: 4 | Kept: 1 | Rejected: 3"));
+    assert!(human_stdout.contains("does not match XMP filter criteria"));
+
+    let json_out = Command::new(bin)
+        .arg(root)
+        .args([
+            "--min-rating",
+            "4",
+            "--require-label",
+            "green",
+            "--require-subject",
+            "ALPINE",
+            "--json",
+        ])
+        .output()
+        .expect("run CLI --json with XMP filters");
+    assert!(json_out.status.success());
+    let json_stdout = String::from_utf8(json_out.stdout).expect("json stdout utf8");
+    assert!(json_stdout.contains("\"kept\": 1"));
+    assert!(json_stdout.contains("\"XmpFilterMismatch\""));
+
+    // Originals remain byte-for-byte unmodified.
+    for (name, original) in &fixtures {
+        let after = fs::read(root.join(name)).expect("re-read fixture");
+        assert_eq!(&after, original, "fixture {name} must not be modified");
+    }
+}

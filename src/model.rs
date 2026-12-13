@@ -99,6 +99,11 @@ impl PhotoCandidate {
 }
 
 /// Deterministic criteria applied during photo selection.
+///
+/// When any optional XMP filter (`min_rating`, `required_label`, `required_subject`) is set,
+/// it is evaluated against [`PhotoCandidate::effective_xmp_summary`] (sidecar `.xmp` takes
+/// precedence over embedded XMP). Candidates lacking an effective summary fail only when
+/// at least one XMP filter is enabled.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SelectionCriteria {
     pub allowed_extensions: Vec<String>,
@@ -106,6 +111,15 @@ pub struct SelectionCriteria {
     pub max_bytes: Option<u64>,
     pub reject_empty: bool,
     pub recursive: bool,
+    /// Minimum inclusive XMP rating required (e.g. `4` keeps ratings `>= 4`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_rating: Option<i8>,
+    /// Required XMP label matched trimmed and ASCII case-insensitively.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub required_label: Option<String>,
+    /// Required XMP subject/keyword matched trimmed and ASCII case-insensitively.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub required_subject: Option<String>,
 }
 
 impl Default for SelectionCriteria {
@@ -119,6 +133,9 @@ impl Default for SelectionCriteria {
             max_bytes: None,
             reject_empty: true,
             recursive: false,
+            min_rating: None,
+            required_label: None,
+            required_subject: None,
         }
     }
 }
@@ -130,6 +147,7 @@ pub enum RejectionReason {
     EmptyFile,
     BelowMinSize,
     AboveMaxSize,
+    XmpFilterMismatch,
 }
 
 impl fmt::Display for RejectionReason {
@@ -139,6 +157,7 @@ impl fmt::Display for RejectionReason {
             Self::EmptyFile => write!(f, "empty file (0 bytes)"),
             Self::BelowMinSize => write!(f, "below minimum byte size"),
             Self::AboveMaxSize => write!(f, "above maximum byte size"),
+            Self::XmpFilterMismatch => write!(f, "does not match XMP filter criteria"),
         }
     }
 }

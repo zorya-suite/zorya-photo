@@ -30,6 +30,10 @@ pub fn evaluate_candidate(
         reasons.push(RejectionReason::AboveMaxSize);
     }
 
+    if !matches_xmp_filters(candidate, criteria) {
+        reasons.push(RejectionReason::XmpFilterMismatch);
+    }
+
     let decision = if reasons.is_empty() {
         SelectionDecision::Keep
     } else {
@@ -40,6 +44,56 @@ pub fn evaluate_candidate(
         candidate: candidate.clone(),
         decision,
     }
+}
+
+/// Evaluates optional XMP criteria (`min_rating`, `required_label`, `required_subject`)
+/// against [`PhotoCandidate::effective_xmp_summary`] (sidecar `.xmp` takes precedence
+/// over embedded XMP).
+///
+/// Returns `true` immediately when no XMP filter is enabled, preserving v0.1 behavior.
+/// Label and subject comparisons trim surrounding whitespace and match ASCII case-insensitively.
+fn matches_xmp_filters(candidate: &PhotoCandidate, criteria: &SelectionCriteria) -> bool {
+    let any_xmp_filter_enabled = criteria.min_rating.is_some()
+        || criteria.required_label.is_some()
+        || criteria.required_subject.is_some();
+
+    if !any_xmp_filter_enabled {
+        return true;
+    }
+
+    let Some(summary) = candidate.effective_xmp_summary() else {
+        return false;
+    };
+
+    if let Some(min_rating) = criteria.min_rating {
+        if !summary.rating.is_some_and(|rating| rating >= min_rating) {
+            return false;
+        }
+    }
+
+    if let Some(required_label) = criteria.required_label.as_deref() {
+        let needle = required_label.trim();
+        if !summary
+            .label
+            .as_deref()
+            .is_some_and(|label| label.trim().eq_ignore_ascii_case(needle))
+        {
+            return false;
+        }
+    }
+
+    if let Some(required_subject) = criteria.required_subject.as_deref() {
+        let needle = required_subject.trim();
+        if !summary
+            .subjects
+            .iter()
+            .any(|subject| subject.trim().eq_ignore_ascii_case(needle))
+        {
+            return false;
+        }
+    }
+
+    true
 }
 
 /// Evaluates all candidates against `criteria` and produces a deterministic `SelectionReport`.
@@ -163,5 +217,98 @@ mod tests {
             SelectionDecision::Reject(vec![RejectionReason::AboveMaxSize])
         );
         assert!(report.items[1].decision.is_keep());
+    }
+
+    #[test]
+    fn no_xmp_filters_keeps_candidates_without_summary() {
+        let criteria = SelectionCriteria::default();
+        let no_xmp = make_candidate("plain.cr3", Some("cr3"), 4096);
+        let evaluated = evaluate_candidate(&no_xmp, &criteria);
+        assert!(evaluated.decision.is_keep());
+    }
+
+    #[test]
+    fn filters_by_min_rating_inclusive_and_rejects_missing_summary() {
+        use crate::model::XmpSummary;
+
+        let criteria = SelectionCriteria {
+            min_rating: Some(4),
+            ..SelectionCriteria::default()
+        };
+
+        let mut exact = make_candidate("exact_4.cr3", Some("cr3"), 1024);
+        exact.xmp_summary = Some(XmpSummary {
+            rating: Some(4),
+            ..XmpSummary::default()
+        });
+
+        let mut low = make_candidate("low_3.cr3", Some("cr3"), 1024);
+        low.xmp_summary = Some(XmpSummary {
+            rating: Some(3),
+            ..XmpSummary::default()
+        });
+
+        let missing = make_candidate("missing.cr3", Some("cr3"), 1024);
+
+        let report = evaluate_candidates(&[exact, low, missing], &criteria);
+        assert_eq!(report.total_scanned, 3);
+        assert_eq!(report.kept, 1);
+        assert_eq!(report.rejected, 2);
+        assert_eq!(report.total_scanned, report.kept + report.rejected);
+        assert!(report.items[0].decision.is_keep());
+        assert_eq!(
+            report.items[1].decision,
+            SelectionDecision::Reject(vec![RejectionReason::XmpFilterMismatch])
+        );
+        assert_eq!(
+            report.items[2].decision,
+            SelectionDecision::Reject(vec![RejectionReason::XmpFilterMismatch])
+        );
+    }
+
+    #[test]
+    fn filters_by_case_insensitive_label_and_subject_with_sidecar_precedence() {
+        use crate::model::XmpSummary;
+
+        let criteria = SelectionCriteria {
+            min_rating: Some(4),
+            required_label: Some(String::from("  green ")),
+            required_subject: Some(String::from("ALPINE")),
+            ..SelectionCriteria::default()
+        };
+
+        // Embedded rating=2 / Yellow, but sidecar overrides to rating=5 / Green / alpine -> Keep.
+        let mut overridden = make_candidate("overridden.cr3", Some("cr3"), 2048);
+        overridden.xmp_summary = Some(XmpSummary {
+            rating: Some(2),
+            label: Some(String::from("Yellow")),
+            subjects: vec![String::from("urban")],
+            ..XmpSummary::default()
+        });
+        overridden.sidecar_xmp_summary = Some(XmpSummary {
+            rating: Some(5),
+            label: Some(String::from("Green")),
+            subjects: vec![String::from("dawn"), String::from("alpine")],
+            ..XmpSummary::default()
+        });
+
+        // Missing required subject -> Reject.
+        let mut wrong_subject = make_candidate("wrong_subject.dng", Some("dng"), 2048);
+        wrong_subject.xmp_summary = Some(XmpSummary {
+            rating: Some(5),
+            label: Some(String::from("Green")),
+            subjects: vec![String::from("portrait")],
+            ..XmpSummary::default()
+        });
+
+        let report = evaluate_candidates(&[overridden, wrong_subject], &criteria);
+        assert_eq!(report.total_scanned, 2);
+        assert_eq!(report.kept, 1);
+        assert_eq!(report.rejected, 1);
+        assert!(report.items[0].decision.is_keep());
+        assert_eq!(
+            report.items[1].decision,
+            SelectionDecision::Reject(vec![RejectionReason::XmpFilterMismatch])
+        );
     }
 }
