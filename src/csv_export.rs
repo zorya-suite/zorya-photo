@@ -244,6 +244,8 @@ mod tests {
             file_name,
             extension: ext.map(normalize_extension),
             byte_size: 2048,
+            favorite: false,
+            unreadable: false,
             embedded_preview: None,
             preview_hash: None,
             focus_score: None,
@@ -282,11 +284,13 @@ mod tests {
             duplicate_groups: Vec::new(),
             burst_group_count: 0,
             burst_groups: Vec::new(),
+            favorites: None,
             selection_xmp_write: None,
             items: vec![
                 EvaluatedPhoto {
                     candidate: keep,
                     decision: SelectionDecision::Keep,
+                    overridden_rejection_reasons: Vec::new(),
                 },
                 EvaluatedPhoto {
                     candidate: reject,
@@ -294,6 +298,7 @@ mod tests {
                         RejectionReason::UnsupportedExtension,
                         RejectionReason::EmptyFile,
                     ]),
+                    overridden_rejection_reasons: Vec::new(),
                 },
             ],
         };
@@ -326,10 +331,12 @@ mod tests {
             duplicate_groups: Vec::new(),
             burst_group_count: 0,
             burst_groups: Vec::new(),
+            favorites: None,
             selection_xmp_write: None,
             items: vec![EvaluatedPhoto {
                 candidate: cand,
                 decision: SelectionDecision::Keep,
+                overridden_rejection_reasons: Vec::new(),
             }],
         };
 

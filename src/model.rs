@@ -65,12 +65,21 @@ pub struct FaceRegion {
 ///
 /// Embedded XMP (`embedded_xmp`, `xmp_summary`) and sidecar XMP (`sidecar_xmp`,
 /// `sidecar_xmp_summary`) are stored separately so neither silently overwrites the other.
+#[allow(dead_code)]
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct PhotoCandidate {
     pub path: PathBuf,
     pub file_name: String,
     pub extension: Option<String>,
     pub byte_size: u64,
+    #[serde(skip_serializing_if = "is_false")]
+    pub favorite: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    pub unreadable: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub embedded_preview: Option<EmbeddedJpegPreviewInfo>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -178,6 +187,7 @@ pub enum RejectionReason {
     BelowMinSize,
     AboveMaxSize,
     XmpFilterMismatch,
+    UnreadableFile,
 }
 
 impl RejectionReason {
@@ -190,6 +200,7 @@ impl RejectionReason {
             Self::BelowMinSize => "BelowMinSize",
             Self::AboveMaxSize => "AboveMaxSize",
             Self::XmpFilterMismatch => "XmpFilterMismatch",
+            Self::UnreadableFile => "UnreadableFile",
         }
     }
 }
@@ -202,6 +213,7 @@ impl fmt::Display for RejectionReason {
             Self::BelowMinSize => write!(f, "below minimum byte size"),
             Self::AboveMaxSize => write!(f, "above maximum byte size"),
             Self::XmpFilterMismatch => write!(f, "does not match XMP filter criteria"),
+            Self::UnreadableFile => write!(f, "unreadable or missing file"),
         }
     }
 }
@@ -226,6 +238,9 @@ impl SelectionDecision {
 pub struct EvaluatedPhoto {
     pub candidate: PhotoCandidate,
     pub decision: SelectionDecision,
+    /// Original selection-rule rejection reasons preserved when a favorite entry forces `Keep`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub overridden_rejection_reasons: Vec<RejectionReason>,
 }
 
 /// Group of candidates sharing an identical embedded JPEG preview hash and byte length.
@@ -249,6 +264,14 @@ pub struct BurstGroup {
     pub end_timestamp: Option<String>,
     pub numbers: Vec<u64>,
     pub paths: Vec<PathBuf>,
+}
+
+/// Summary of an opt-in favorites import pass (`--favorites`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct FavoritesSummary {
+    pub favorites_entries: usize,
+    pub favorites_matched: usize,
+    pub favorites_unmatched: usize,
 }
 
 /// Non-fatal per-file error recorded while writing selection XMP sidecars.
@@ -281,6 +304,8 @@ pub struct SelectionReport {
     pub burst_group_count: usize,
     pub burst_groups: Vec<BurstGroup>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub favorites: Option<FavoritesSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub selection_xmp_write: Option<SelectionXmpWriteSummary>,
     pub items: Vec<EvaluatedPhoto>,
 }
@@ -299,6 +324,8 @@ mod tests {
             file_name,
             extension: ext.map(normalize_extension),
             byte_size: 1024,
+            favorite: false,
+            unreadable: false,
             embedded_preview: None,
             preview_hash: None,
             focus_score: None,

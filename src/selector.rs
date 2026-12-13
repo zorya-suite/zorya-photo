@@ -1,9 +1,11 @@
 use crate::model::{
-    normalize_extension, BurstGroup, DuplicateGroup, EvaluatedPhoto, PhotoCandidate,
-    RejectionReason, SelectionCriteria, SelectionDecision, SelectionReport,
+    normalize_extension, BurstGroup, DuplicateGroup, EvaluatedPhoto, FavoritesSummary,
+    PhotoCandidate, RejectionReason, SelectionCriteria, SelectionDecision, SelectionReport,
     DEFAULT_ALLOWED_EXTENSIONS,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
+use std::fmt;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Evaluates a single `PhotoCandidate` deterministically against `SelectionCriteria`.
@@ -13,6 +15,10 @@ pub fn evaluate_candidate(
     criteria: &SelectionCriteria,
 ) -> EvaluatedPhoto {
     let mut reasons = Vec::new();
+
+    if candidate.unreadable {
+        reasons.push(RejectionReason::UnreadableFile);
+    }
 
     if !candidate.has_allowed_extension(&criteria.allowed_extensions) {
         reasons.push(RejectionReason::UnsupportedExtension);
@@ -46,6 +52,7 @@ pub fn evaluate_candidate(
     EvaluatedPhoto {
         candidate: candidate.clone(),
         decision,
+        overridden_rejection_reasons: Vec::new(),
     }
 }
 
@@ -415,9 +422,174 @@ pub fn evaluate_candidates(
         duplicate_groups,
         burst_group_count,
         burst_groups,
+        favorites: None,
         selection_xmp_write: None,
         items,
     }
+}
+
+/// Errors produced when loading a favorites list from disk.
+#[derive(Debug)]
+pub enum FavoritesError {
+    Io {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+}
+
+impl fmt::Display for FavoritesError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io { path, source } => {
+                write!(
+                    f,
+                    "failed to read favorites file {}: {source}",
+                    path.display()
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for FavoritesError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io { source, .. } => Some(source),
+        }
+    }
+}
+
+/// Loads a UTF-8 favorites file in read-only mode and parses its entries with [`parse_favorites`].
+pub fn load_favorites_file(path: &Path) -> Result<Vec<String>, FavoritesError> {
+    let text = fs::read_to_string(path).map_err(|source| FavoritesError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    Ok(parse_favorites(&text))
+}
+
+/// Parses a UTF-8 favorites text into deduplicated entries (preserving first-seen order).
+///
+/// Rules:
+/// - Ignores blank lines and lines starting with `#` (after trimming leading/trailing whitespace).
+/// - If a line contains a comma, extracts only the first CSV field (supporting RFC 4180
+///   quoted first fields with doubled `""` quotes) so selection CSV exports can be reused.
+/// - Trims surrounding whitespace and surrounding `"` quotes, ignores empty results, and
+///   deduplicates exact entries.
+#[must_use]
+pub fn parse_favorites(text: &str) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut entries = Vec::new();
+
+    for raw_line in text.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+
+        let first_field = extract_csv_first_field(trimmed);
+        let cleaned = strip_surrounding_quotes(first_field.trim()).trim();
+        if cleaned.is_empty() {
+            continue;
+        }
+
+        if seen.insert(cleaned.to_string()) {
+            entries.push(cleaned.to_string());
+        }
+    }
+
+    entries
+}
+
+fn extract_csv_first_field(line: &str) -> String {
+    if let Some(after_open) = line.strip_prefix('"') {
+        let mut out = String::new();
+        let mut chars = after_open.chars().peekable();
+        while let Some(ch) = chars.next() {
+            if ch == '"' {
+                if chars.peek() == Some(&'"') {
+                    chars.next();
+                    out.push('"');
+                } else {
+                    return out;
+                }
+            } else {
+                out.push(ch);
+            }
+        }
+        return out;
+    }
+
+    match line.split_once(',') {
+        Some((first, _)) => first.to_string(),
+        None => line.to_string(),
+    }
+}
+
+fn strip_surrounding_quotes(s: &str) -> &str {
+    s.strip_prefix('"')
+        .and_then(|inner| inner.strip_suffix('"'))
+        .unwrap_or(s)
+}
+
+/// Applies imported favorite entries to an already-evaluated [`SelectionReport`].
+///
+/// Behavior:
+/// - A candidate matches when any entry equals its `file_name` OR its full `path` string.
+/// - Matched candidates receive `candidate.favorite = true`.
+/// - Selection-rule rejects (`UnsupportedExtension`, `EmptyFile`, `BelowMinSize`, `AboveMaxSize`,
+///   `XmpFilterMismatch`) are forced to [`SelectionDecision::Keep`] while preserving their
+///   original rejection reasons in `EvaluatedPhoto::overridden_rejection_reasons` and updating
+///   `report.kept` / `report.rejected`.
+/// - Candidates whose RAW file could not be read (`candidate.unreadable` or
+///   [`RejectionReason::UnreadableFile`]) stay `Reject` — favorites only override selection-rule
+///   rejects.
+#[must_use]
+pub fn apply_favorites(report: &mut SelectionReport, entries: &[String]) -> FavoritesSummary {
+    let entry_set: HashSet<&str> = entries.iter().map(String::as_str).collect();
+    let mut matched_entries: HashSet<String> = HashSet::new();
+    let mut favorites_matched = 0usize;
+
+    for item in &mut report.items {
+        let path_str = item.candidate.path.display().to_string();
+        let name_hit = entry_set.contains(item.candidate.file_name.as_str());
+        let path_hit = entry_set.contains(path_str.as_str());
+
+        if !name_hit && !path_hit {
+            continue;
+        }
+
+        if name_hit {
+            matched_entries.insert(item.candidate.file_name.clone());
+        }
+        if path_hit {
+            matched_entries.insert(path_str);
+        }
+
+        favorites_matched += 1;
+        item.candidate.favorite = true;
+
+        if let SelectionDecision::Reject(reasons) = &item.decision {
+            let is_unreadable =
+                item.candidate.unreadable || reasons.contains(&RejectionReason::UnreadableFile);
+            if !is_unreadable {
+                item.overridden_rejection_reasons = reasons.clone();
+                item.decision = SelectionDecision::Keep;
+                report.kept += 1;
+                report.rejected = report.rejected.saturating_sub(1);
+            }
+        }
+    }
+
+    let favorites_entries = entries.len();
+    let favorites_unmatched = favorites_entries.saturating_sub(matched_entries.len());
+    let summary = FavoritesSummary {
+        favorites_entries,
+        favorites_matched,
+        favorites_unmatched,
+    };
+    report.favorites = Some(summary.clone());
+    summary
 }
 
 #[cfg(test)]
@@ -431,6 +603,8 @@ mod tests {
             file_name: name.to_string(),
             extension: ext.map(str::to_string),
             byte_size,
+            favorite: false,
+            unreadable: false,
             embedded_preview: None,
             preview_hash: None,
             focus_score: None,
@@ -865,5 +1039,101 @@ mod tests {
                 PathBuf::from("dir_b/IMG_1202.cr3"),
             ]
         );
+    }
+
+    #[test]
+    fn parse_favorites_ignores_blanks_comments_quotes_csv_tail_and_dupes() {
+        let input = "\n   \n# comment line\n  # indented comment\nIMG_0001.CR3\n\"IMG_0001.CR3\"\n  \"dir,1/shot_02.dng\",Keep,extra\nplain_03.cr3,Reject,EmptyFile\n\"\"\n   \n";
+        let parsed = parse_favorites(input);
+        assert_eq!(
+            parsed,
+            vec![
+                String::from("IMG_0001.CR3"),
+                String::from("dir,1/shot_02.dng"),
+                String::from("plain_03.cr3"),
+            ]
+        );
+    }
+
+    #[test]
+    fn apply_favorites_overrides_selection_rejects_preserves_reasons_counts_unmatched_and_keeps_unreadable_rejected(
+    ) {
+        let mut keep_fav = make_candidate("keep_01.cr3", Some("cr3"), 1024);
+        keep_fav.path = PathBuf::from("dir/keep_01.cr3");
+
+        let mut reject_fav = make_candidate("reject_02.txt", Some("txt"), 0);
+        reject_fav.path = PathBuf::from("dir/reject_02.txt");
+
+        let mut unreadable_fav = make_candidate("broken_03.cr3", Some("cr3"), 1024);
+        unreadable_fav.path = PathBuf::from("dir/broken_03.cr3");
+        unreadable_fav.unreadable = true;
+
+        let mut other_reject = make_candidate("other_04.txt", Some("txt"), 512);
+        other_reject.path = PathBuf::from("dir/other_04.txt");
+
+        let mut report = evaluate_candidates(
+            &[keep_fav, reject_fav, unreadable_fav, other_reject],
+            &SelectionCriteria::default(),
+        );
+        assert_eq!(report.kept, 1);
+        assert_eq!(report.rejected, 3);
+
+        let entries = vec![
+            String::from("keep_01.cr3"),       // matches by file_name
+            String::from("dir/reject_02.txt"), // matches by full path
+            String::from("broken_03.cr3"),     // matches unreadable -> stays Reject
+            String::from("missing_999.cr3"),   // unmatched
+        ];
+
+        let summary = apply_favorites(&mut report, &entries);
+        assert_eq!(
+            summary,
+            FavoritesSummary {
+                favorites_entries: 4,
+                favorites_matched: 3,
+                favorites_unmatched: 1,
+            }
+        );
+        assert_eq!(report.favorites.as_ref(), Some(&summary));
+        assert_eq!(report.kept, 2);
+        assert_eq!(report.rejected, 2);
+
+        // 1. Already Keep -> favorite=true, Keep, no overridden reasons.
+        assert!(report.items[0].candidate.favorite);
+        assert_eq!(report.items[0].decision, SelectionDecision::Keep);
+        assert!(report.items[0].overridden_rejection_reasons.is_empty());
+
+        // 2. Selection-rule Reject -> forced to Keep, favorite=true, original reasons preserved.
+        assert!(report.items[1].candidate.favorite);
+        assert_eq!(report.items[1].decision, SelectionDecision::Keep);
+        assert_eq!(
+            report.items[1].overridden_rejection_reasons,
+            vec![
+                RejectionReason::UnsupportedExtension,
+                RejectionReason::EmptyFile,
+            ]
+        );
+
+        // 3. Unreadable RAW candidate -> stays Reject(UnreadableFile).
+        assert!(report.items[2].candidate.favorite);
+        assert_eq!(
+            report.items[2].decision,
+            SelectionDecision::Reject(vec![RejectionReason::UnreadableFile])
+        );
+        assert!(report.items[2].overridden_rejection_reasons.is_empty());
+
+        // 4. Non-favorite -> untouched.
+        assert!(!report.items[3].candidate.favorite);
+        assert_eq!(
+            report.items[3].decision,
+            SelectionDecision::Reject(vec![RejectionReason::UnsupportedExtension])
+        );
+    }
+
+    #[test]
+    fn load_favorites_file_returns_typed_error_on_missing_file() {
+        let missing = PathBuf::from("/tmp/zorya_photo_definitely_missing_favorites_12345.txt");
+        let err = load_favorites_file(&missing).expect_err("missing favorites file must fail");
+        assert!(matches!(err, FavoritesError::Io { path, .. } if path == missing));
     }
 }

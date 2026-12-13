@@ -31,9 +31,9 @@ pub use focus::{
 };
 pub use model::{
     normalize_extension, BurstGroup, DuplicateGroup, EmbeddedJpegPreviewInfo, EvaluatedPhoto,
-    FaceRegion, PhotoCandidate, RejectionReason, SelectionCriteria, SelectionDecision,
-    SelectionReport, SelectionXmpWriteSummary, SidecarWriteErrorEntry, XmpSummary,
-    DEFAULT_ALLOWED_EXTENSIONS,
+    FaceRegion, FavoritesSummary, PhotoCandidate, RejectionReason, SelectionCriteria,
+    SelectionDecision, SelectionReport, SelectionXmpWriteSummary, SidecarWriteErrorEntry,
+    XmpSummary, DEFAULT_ALLOWED_EXTENSIONS,
 };
 pub use raw_meta::{
     build_selection_xmp_packet, build_xmp_packet, escape_xml, extract_embedded_jpeg_preview,
@@ -46,7 +46,8 @@ pub use raw_meta::{
 };
 pub use scanner::{scan_directory, ScanError};
 pub use selector::{
-    detect_burst_groups, detect_duplicate_groups, evaluate_candidate, evaluate_candidates,
+    apply_favorites, detect_burst_groups, detect_duplicate_groups, evaluate_candidate,
+    evaluate_candidates, load_favorites_file, parse_favorites, FavoritesError,
     BURST_TIMESTAMP_MAX_GAP_SECS,
 };
 pub use viewer::{

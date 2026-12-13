@@ -1802,6 +1802,8 @@ mod tests {
             file_name,
             extension: ext.map(normalize_extension),
             byte_size,
+            favorite: false,
+            unreadable: false,
             embedded_preview: None,
             preview_hash: None,
             focus_score: None,
@@ -1863,11 +1865,13 @@ mod tests {
             duplicate_groups: Vec::new(),
             burst_group_count: 0,
             burst_groups: Vec::new(),
+            favorites: None,
             selection_xmp_write: None,
             items: vec![
                 EvaluatedPhoto {
                     candidate: keep_cand,
                     decision: SelectionDecision::Keep,
+                    overridden_rejection_reasons: Vec::new(),
                 },
                 EvaluatedPhoto {
                     candidate: reject_cand,
@@ -1875,14 +1879,17 @@ mod tests {
                         RejectionReason::UnsupportedExtension,
                         RejectionReason::EmptyFile,
                     ]),
+                    overridden_rejection_reasons: Vec::new(),
                 },
                 EvaluatedPhoto {
                     candidate: existing_cand,
                     decision: SelectionDecision::Keep,
+                    overridden_rejection_reasons: Vec::new(),
                 },
                 EvaluatedPhoto {
                     candidate: err_cand,
                     decision: SelectionDecision::Keep,
+                    overridden_rejection_reasons: Vec::new(),
                 },
             ],
         };
@@ -1991,19 +1998,23 @@ mod tests {
             duplicate_groups: Vec::new(),
             burst_group_count: 0,
             burst_groups: Vec::new(),
+            favorites: None,
             selection_xmp_write: None,
             items: vec![
                 EvaluatedPhoto {
                     candidate: ov_cand,
                     decision: SelectionDecision::Keep,
+                    overridden_rejection_reasons: Vec::new(),
                 },
                 EvaluatedPhoto {
                     candidate: bak_cand,
                     decision: SelectionDecision::Keep,
+                    overridden_rejection_reasons: Vec::new(),
                 },
                 EvaluatedPhoto {
                     candidate: new_cand,
                     decision: SelectionDecision::Reject(vec![RejectionReason::XmpFilterMismatch]),
+                    overridden_rejection_reasons: Vec::new(),
                 },
             ],
         };

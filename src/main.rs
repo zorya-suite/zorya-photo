@@ -4,9 +4,9 @@ use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use zorya_photo::{
-    extract_raw_metadata_from_file, plan_preview_export_path, render_selection_html_with_options,
-    scan_and_select, write_selection_csv, write_selection_sidecars, SelectionCriteria,
-    SelectionDecision, SelectionReport, ViewerOptions,
+    apply_favorites, extract_raw_metadata_from_file, load_favorites_file, plan_preview_export_path,
+    render_selection_html_with_options, scan_and_select, write_selection_csv,
+    write_selection_sidecars, SelectionCriteria, SelectionDecision, SelectionReport, ViewerOptions,
 };
 
 #[derive(Debug, Parser)]
@@ -66,6 +66,10 @@ struct Cli {
     /// Optional output path for writing the selection report as RFC 4180 CSV (never overwrites existing)
     #[arg(long, value_name = "FILE")]
     selection_csv: Option<PathBuf>,
+
+    /// Optional path to a UTF-8 favorites list (one filename/path per line) forcing matched rejects to Keep
+    #[arg(long, value_name = "FILE")]
+    favorites: Option<PathBuf>,
 }
 
 #[derive(Debug, Default)]
@@ -81,6 +85,18 @@ fn main() -> ExitCode {
         eprintln!("error: --overwrite-selection-xmp requires --write-selection-xmp");
         return ExitCode::FAILURE;
     }
+
+    let favorites_entries = if let Some(fav_path) = cli.favorites.as_deref() {
+        match load_favorites_file(fav_path) {
+            Ok(entries) => Some(entries),
+            Err(err) => {
+                eprintln!("error: {err}");
+                return ExitCode::FAILURE;
+            }
+        }
+    } else {
+        None
+    };
 
     let criteria = SelectionCriteria {
         min_bytes: cli.min_bytes,
@@ -99,6 +115,10 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+
+    if let Some(entries) = favorites_entries.as_deref() {
+        let _ = apply_favorites(&mut report, entries);
+    }
 
     if cli.write_selection_xmp {
         let xmp_summary = write_selection_sidecars(&report, cli.overwrite_selection_xmp);
@@ -156,6 +176,14 @@ fn main() -> ExitCode {
         }
     } else {
         print_human_report(&report);
+        if let Some(fav_stats) = report.favorites.as_ref() {
+            println!(
+                "Favorites: entries: {} | matched: {} | unmatched: {}",
+                fav_stats.favorites_entries,
+                fav_stats.favorites_matched,
+                fav_stats.favorites_unmatched
+            );
+        }
         if let Some(xmp_stats) = report.selection_xmp_write.as_ref() {
             println!(
                 "Selection XMP sidecars: written: {} | overwritten: {} | skipped-existing: {} | skipped-backup-exists: {} | errors: {}",
@@ -258,6 +286,13 @@ fn print_human_report(report: &SelectionReport) {
     for item in &report.items {
         let path_display = item.candidate.path.display();
         let mut extras = Vec::new();
+        if item.candidate.favorite {
+            if item.overridden_rejection_reasons.is_empty() {
+                extras.push(String::from("favorite"));
+            } else {
+                extras.push(String::from("favorite override"));
+            }
+        }
         if let Some(preview) = item.candidate.embedded_preview {
             extras.push(format!("preview: {} bytes", preview.byte_len));
         }

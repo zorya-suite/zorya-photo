@@ -392,6 +392,8 @@ mod tests {
             file_name: name.to_string(),
             extension: Some(String::from("cr3")),
             byte_size: 4096,
+            favorite: false,
+            unreadable: false,
             embedded_preview: None,
             preview_hash: None,
             focus_score: None,
@@ -415,6 +417,7 @@ mod tests {
             duplicate_groups: Vec::new(),
             burst_group_count: 0,
             burst_groups: Vec::new(),
+            favorites: None,
             selection_xmp_write: None,
             items: Vec::new(),
         };
@@ -493,19 +496,23 @@ mod tests {
                 numbers: vec![1, 2],
                 paths: vec![kept_second.path.clone()],
             }],
+            favorites: None,
             selection_xmp_write: None,
             items: vec![
                 EvaluatedPhoto {
                     candidate: rejected_first,
                     decision: SelectionDecision::Reject(vec![RejectionReason::BelowMinSize]),
+                    overridden_rejection_reasons: Vec::new(),
                 },
                 EvaluatedPhoto {
                     candidate: kept_first,
                     decision: SelectionDecision::Keep,
+                    overridden_rejection_reasons: Vec::new(),
                 },
                 EvaluatedPhoto {
                     candidate: kept_second,
                     decision: SelectionDecision::Keep,
+                    overridden_rejection_reasons: Vec::new(),
                 },
             ],
         };

@@ -97,6 +97,7 @@ fn collect_entries(
                 embedded_xmp,
                 xmp_summary,
                 preview_bytes,
+                unreadable,
             ) = if is_non_empty_raw {
                 match extract_raw_metadata_from_file(&path) {
                     Ok(raw) => (
@@ -107,11 +108,12 @@ fn collect_entries(
                         raw.xmp,
                         raw.xmp_summary,
                         raw.jpeg_preview.map(|p| p.bytes),
+                        false,
                     ),
-                    Err(_) => (None, None, None, None, None, None, None),
+                    Err(_) => (None, None, None, None, None, None, None, true),
                 }
             } else {
-                (None, None, None, None, None, None, None)
+                (None, None, None, None, None, None, None, false)
             };
 
             let (sidecar_xmp, sidecar_xmp_summary) = if is_non_empty_raw {
@@ -155,6 +157,8 @@ fn collect_entries(
                 file_name,
                 extension,
                 byte_size,
+                favorite: false,
+                unreadable,
                 embedded_preview,
                 preview_hash,
                 focus_score,
