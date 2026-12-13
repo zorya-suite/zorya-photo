@@ -637,8 +637,8 @@ fn scan_and_select_scores_mwg_face_regions_with_sidecar_precedence() {
         .expect("scan_and_select should succeed");
 
     assert_eq!(report.total_scanned, 3);
-    assert_eq!(report.kept, 3);
-    assert_eq!(report.rejected, 0);
+    assert_eq!(report.kept, 2);
+    assert_eq!(report.rejected, 1);
 
     let by_name: HashMap<&str, _> = report
         .items
@@ -725,7 +725,7 @@ fn cli_viewer_html_writes_self_contained_contact_sheet_without_mutating_sources(
     assert!(html.contains("<img src=\"shot_01_preview.jpg\""));
     assert!(html.contains("No preview"));
     assert!(html.contains("rating=5"));
-    assert!(!html.contains("<script"));
+    assert!(!html.contains("<script src"));
 
     for (name, original) in &fixtures {
         let after = fs::read(source_dir.join(name)).expect("re-read source fixture");

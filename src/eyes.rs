@@ -557,7 +557,15 @@ impl TractEyeAnalyzer {
         let input_fact = model
             .input_fact(0)
             .map_err(|err| EyeError::UnsupportedModelLayout(err.to_string()))?;
-        let input_rank = input_fact.shape.rank();
+        let input_rank = match input_fact.shape.rank() {
+            tract_onnx::tract_hir::infer::GenericFactoid::Only(rank) => usize::try_from(rank)
+                .map_err(|err| EyeError::UnsupportedModelLayout(err.to_string()))?,
+            other => {
+                return Err(EyeError::UnsupportedModelLayout(format!(
+                    "input tensor rank is not statically known: {other:?}"
+                )))
+            }
+        };
         if input_rank != 4 {
             return Err(EyeError::UnsupportedModelLayout(format!(
                 "expected 4D NCHW image input tensor, found rank {input_rank}"
