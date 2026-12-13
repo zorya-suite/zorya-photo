@@ -22,8 +22,32 @@ pub struct EmbeddedJpegPreviewInfo {
     pub byte_len: usize,
 }
 
+/// Lightweight read-only summary of basic XMP culling and descriptive fields.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct XmpSummary {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rating: Option<i8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub subjects: Vec<String>,
+}
+
+impl XmpSummary {
+    /// Returns `true` if no recognized XMP fields were extracted.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.rating.is_none()
+            && self.label.is_none()
+            && self.title.is_none()
+            && self.subjects.is_empty()
+    }
+}
+
 /// Metadata-only representation of a candidate file discovered on disk,
-/// optionally enriched with read-only RAW preview summary and embedded XMP.
+/// optionally enriched with read-only RAW preview summary, raw XMP, and parsed XMP summary.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PhotoCandidate {
     pub path: PathBuf,
@@ -34,6 +58,8 @@ pub struct PhotoCandidate {
     pub embedded_preview: Option<EmbeddedJpegPreviewInfo>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub embedded_xmp: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub xmp_summary: Option<XmpSummary>,
 }
 
 impl PhotoCandidate {
@@ -143,6 +169,7 @@ mod tests {
             byte_size: 1024,
             embedded_preview: None,
             embedded_xmp: None,
+            xmp_summary: None,
         }
     }
 

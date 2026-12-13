@@ -48,7 +48,7 @@ fn scan_and_select_extracts_optional_raw_preview_and_xmp_read_only() {
     let root = temp.path();
 
     let preview_bytes = synthetic_jpeg(b"synthetic_preview_stream");
-    let xmp_bytes = br#"<?xpacket begin="" id="synthetic"?><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF/></x:xmpmeta><?xpacket end="w"?>"#;
+    let xmp_bytes = br#"<?xpacket begin="" id="synthetic"?><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF><rdf:Description xmp:Rating="5" xmp:Label="Blue"><dc:title><rdf:Alt><rdf:li xml:lang="x-default">Alpine Dawn</rdf:li></rdf:Alt></dc:title><dc:subject><rdf:Bag><rdf:li>alpine</rdf:li><rdf:li>dawn</rdf:li></rdf:Bag></dc:subject></rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end="w"?>"#;
 
     let mut both = vec![0x49, 0x49, 0x2A, 0x00];
     let both_preview_offset = both.len();
@@ -100,32 +100,51 @@ fn scan_and_select_extracts_optional_raw_preview_and_xmp_read_only() {
         both_item.embedded_xmp.as_deref(),
         Some(std::str::from_utf8(xmp_bytes).expect("valid utf8 fixture"))
     );
+    let both_summary = both_item
+        .xmp_summary
+        .as_ref()
+        .expect("both.CR3 should expose xmp_summary");
+    assert_eq!(both_summary.rating, Some(5));
+    assert_eq!(both_summary.label.as_deref(), Some("Blue"));
+    assert_eq!(both_summary.title.as_deref(), Some("Alpine Dawn"));
+    assert_eq!(both_summary.subjects, vec!["alpine", "dawn"]);
 
     let preview_item = by_name["preview_only.dng"];
     assert!(preview_item.embedded_preview.is_some());
     assert_eq!(preview_item.embedded_xmp, None);
+    assert_eq!(preview_item.xmp_summary, None);
 
     let xmp_item = by_name["xmp_only.dng"];
     assert_eq!(xmp_item.embedded_preview, None);
     assert!(xmp_item.embedded_xmp.is_some());
+    assert_eq!(
+        xmp_item.xmp_summary.as_ref().and_then(|s| s.rating),
+        Some(5)
+    );
 
     let neither_item = by_name["neither.dng"];
     assert_eq!(neither_item.embedded_preview, None);
     assert_eq!(neither_item.embedded_xmp, None);
+    assert_eq!(neither_item.xmp_summary, None);
 
     let bad_xmp_item = by_name["bad_xmp.cr3"];
     assert_eq!(bad_xmp_item.embedded_preview, None);
     assert_eq!(bad_xmp_item.embedded_xmp, None);
+    assert_eq!(bad_xmp_item.xmp_summary, None);
 
     let jpg_item = by_name["plain.jpg"];
     assert_eq!(jpg_item.embedded_preview, None);
     assert_eq!(jpg_item.embedded_xmp, None);
+    assert_eq!(jpg_item.xmp_summary, None);
 
-    // JSON report contains summary metadata (not raw binary preview bytes) and optional XMP.
+    // JSON report contains summary metadata (not raw binary preview bytes) and optional XMP summary.
     let json = serde_json::to_string_pretty(&report).expect("serialize report");
     assert!(json.contains("\"embedded_preview\""));
     assert!(json.contains("\"byte_len\""));
     assert!(json.contains("\"embedded_xmp\""));
+    assert!(json.contains("\"xmp_summary\""));
+    assert!(json.contains("\"rating\": 5"));
+    assert!(json.contains("\"label\": \"Blue\""));
 
     // Verify CLI human output includes concise summary indicators.
     let bin = env!("CARGO_BIN_EXE_zorya-photo");
@@ -137,6 +156,8 @@ fn scan_and_select_extracts_optional_raw_preview_and_xmp_read_only() {
     let stdout = String::from_utf8(output.stdout).expect("cli stdout utf8");
     assert!(stdout.contains("preview:"));
     assert!(stdout.contains("xmp:"));
+    assert!(stdout.contains("rating: 5"));
+    assert!(stdout.contains("label: Blue"));
 
     // Verify strict read-only guarantee: every fixture file is byte-for-byte unchanged.
     for (name, original) in &fixtures {

@@ -78,6 +78,7 @@ mod tests {
             byte_size,
             embedded_preview: None,
             embedded_xmp: None,
+            xmp_summary: None,
         }
     }
 

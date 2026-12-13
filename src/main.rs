@@ -77,6 +77,20 @@ fn print_human_report(report: &SelectionReport) {
         if let Some(xmp) = item.candidate.embedded_xmp.as_deref() {
             extras.push(format!("xmp: {} bytes", xmp.len()));
         }
+        if let Some(summary) = item.candidate.xmp_summary.as_ref() {
+            if let Some(rating) = summary.rating {
+                extras.push(format!("rating: {rating}"));
+            }
+            if let Some(label) = summary.label.as_deref() {
+                extras.push(format!("label: {label}"));
+            }
+            if let Some(title) = summary.title.as_deref() {
+                extras.push(format!("title: {title}"));
+            }
+            if !summary.subjects.is_empty() {
+                extras.push(format!("subjects: {}", summary.subjects.len()));
+            }
+        }
         let extra_suffix = if extras.is_empty() {
             String::new()
         } else {

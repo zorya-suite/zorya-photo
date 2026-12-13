@@ -82,14 +82,18 @@ fn collect_entries(
                 .map(normalize_extension);
 
             let byte_size = metadata.len();
-            let (embedded_preview, embedded_xmp) =
+            let (embedded_preview, embedded_xmp, xmp_summary) =
                 if byte_size > 0 && extension.as_deref().is_some_and(is_raw_extension) {
                     match extract_raw_metadata_from_file(&path) {
-                        Ok(raw) => (raw.jpeg_preview.map(|p| p.summary()), raw.xmp),
-                        Err(_) => (None, None),
+                        Ok(raw) => (
+                            raw.jpeg_preview.map(|p| p.summary()),
+                            raw.xmp,
+                            raw.xmp_summary,
+                        ),
+                        Err(_) => (None, None, None),
                     }
                 } else {
-                    (None, None)
+                    (None, None, None)
                 };
 
             candidates.push(PhotoCandidate {
@@ -99,6 +103,7 @@ fn collect_entries(
                 byte_size,
                 embedded_preview,
                 embedded_xmp,
+                xmp_summary,
             });
         }
     }

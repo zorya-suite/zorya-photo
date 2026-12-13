@@ -1,4 +1,4 @@
-use crate::model::{normalize_extension, EmbeddedJpegPreviewInfo};
+use crate::model::{normalize_extension, EmbeddedJpegPreviewInfo, XmpSummary};
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
@@ -46,6 +46,7 @@ impl EmbeddedJpegPreview {
 pub struct RawMetadata {
     pub jpeg_preview: Option<EmbeddedJpegPreview>,
     pub xmp: Option<String>,
+    pub xmp_summary: Option<XmpSummary>,
 }
 
 /// Returns `true` if `ext` matches a known RAW file extension (case-insensitive).
@@ -68,9 +69,12 @@ pub fn extract_raw_metadata_from_file(path: &Path) -> std::io::Result<RawMetadat
 /// Extracts an embedded JPEG preview and embedded XMP packet from an in-memory byte slice.
 #[must_use]
 pub fn extract_raw_metadata_from_bytes(bytes: &[u8]) -> RawMetadata {
+    let xmp = extract_embedded_xmp(bytes);
+    let xmp_summary = xmp.as_deref().and_then(parse_xmp_summary);
     RawMetadata {
         jpeg_preview: extract_embedded_jpeg_preview(bytes),
-        xmp: extract_embedded_xmp(bytes),
+        xmp,
+        xmp_summary,
     }
 }
 
@@ -218,6 +222,170 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack
         .windows(needle.len())
         .position(|window| window == needle)
+}
+
+/// Parses basic read-only XMP culling and descriptive fields (`xmp:Rating`, `xmp:Label`,
+/// `dc:title`, `dc:subject`) from an extracted XMP packet string.
+///
+/// Returns `None` when none of the recognized fields are present or valid.
+#[must_use]
+pub fn parse_xmp_summary(xmp: &str) -> Option<XmpSummary> {
+    let rating = extract_xml_attr(xmp, "xmp:Rating")
+        .or_else(|| extract_xml_element_text(xmp, "xmp:Rating"))
+        .and_then(|value| value.parse::<i8>().ok());
+
+    let label =
+        extract_xml_attr(xmp, "xmp:Label").or_else(|| extract_xml_element_text(xmp, "xmp:Label"));
+
+    let title = extract_rdf_list_items(xmp, "dc:title")
+        .into_iter()
+        .next()
+        .or_else(|| extract_xml_element_text(xmp, "dc:title").filter(|text| !text.contains('<')));
+
+    let subjects = extract_rdf_list_items(xmp, "dc:subject");
+
+    let summary = XmpSummary {
+        rating,
+        label,
+        title,
+        subjects,
+    };
+
+    if summary.is_empty() {
+        None
+    } else {
+        Some(summary)
+    }
+}
+
+fn extract_xml_attr(xml: &str, attr_name: &str) -> Option<String> {
+    let mut search_from = 0usize;
+    while let Some(rel) = xml.get(search_from..)?.find(attr_name) {
+        let start = search_from + rel;
+        let preceded_by_ws = xml
+            .get(..start)
+            .and_then(|prefix| prefix.chars().next_back())
+            .is_some_and(char::is_whitespace);
+
+        let after_name = start + attr_name.len();
+        if preceded_by_ws {
+            if let Some(rest) = xml.get(after_name..) {
+                let after_ws = rest.trim_start_matches(char::is_whitespace);
+                if let Some(after_eq) = after_ws.strip_prefix('=') {
+                    let after_eq_ws = after_eq.trim_start_matches(char::is_whitespace);
+                    let mut chars = after_eq_ws.chars();
+                    if let Some(quote @ ('"' | '\'')) = chars.next() {
+                        let content = chars.as_str();
+                        let end = content.find(quote)?;
+                        let value = unescape_xml_entities(content.get(..end)?.trim());
+                        return if value.is_empty() { None } else { Some(value) };
+                    }
+                }
+            }
+        }
+
+        search_from = after_name;
+    }
+
+    None
+}
+
+fn extract_xml_element_text(xml: &str, tag_name: &str) -> Option<String> {
+    let inner = extract_xml_element_inner(xml, tag_name)?;
+    let value = unescape_xml_entities(inner.trim());
+    if value.is_empty() {
+        None
+    } else {
+        Some(value)
+    }
+}
+
+fn extract_xml_element_inner<'a>(xml: &'a str, tag_name: &str) -> Option<&'a str> {
+    let open_prefix = format!("<{tag_name}");
+    let close_tag = format!("</{tag_name}>");
+    let mut search_from = 0usize;
+
+    while let Some(rel) = xml.get(search_from..)?.find(&open_prefix) {
+        let start = search_from + rel;
+        let after_name = start + open_prefix.len();
+        let rest = xml.get(after_name..)?;
+        let next_char = rest.chars().next()?;
+
+        if next_char == '>' || next_char.is_whitespace() {
+            let tag_close_rel = rest.find('>')?;
+            let open_tag_body = rest.get(..tag_close_rel)?;
+            if !open_tag_body.trim_end().ends_with('/') {
+                let body_start = after_name + tag_close_rel + 1;
+                let body_rest = xml.get(body_start..)?;
+                let close_rel = body_rest.find(&close_tag)?;
+                return body_rest.get(..close_rel);
+            }
+        }
+
+        search_from = after_name;
+    }
+
+    None
+}
+
+fn extract_rdf_list_items(xml: &str, container_tag: &str) -> Vec<String> {
+    let Some(container) = extract_xml_element_inner(xml, container_tag) else {
+        return Vec::new();
+    };
+
+    let mut items = Vec::new();
+    let mut cursor = 0usize;
+
+    while let Some(rel) = container.get(cursor..).and_then(|s| s.find("<rdf:li")) {
+        let start = cursor + rel;
+        let after_name = start + "<rdf:li".len();
+        let Some(rest) = container.get(after_name..) else {
+            break;
+        };
+        let Some(next_char) = rest.chars().next() else {
+            break;
+        };
+
+        if next_char == '>' || next_char.is_whitespace() {
+            let Some(tag_close_rel) = rest.find('>') else {
+                break;
+            };
+            let Some(open_tag_body) = rest.get(..tag_close_rel) else {
+                break;
+            };
+            if open_tag_body.trim_end().ends_with('/') {
+                cursor = after_name + tag_close_rel + 1;
+                continue;
+            }
+            let body_start = after_name + tag_close_rel + 1;
+            let Some(body_rest) = container.get(body_start..) else {
+                break;
+            };
+            let Some(close_rel) = body_rest.find("</rdf:li>") else {
+                break;
+            };
+            if let Some(raw_item) = body_rest.get(..close_rel) {
+                let trimmed = raw_item.trim();
+                if !trimmed.is_empty() {
+                    items.push(unescape_xml_entities(trimmed));
+                }
+            }
+            cursor = body_start + close_rel + "</rdf:li>".len();
+        } else {
+            cursor = after_name;
+        }
+    }
+
+    items
+}
+
+fn unescape_xml_entities(input: &str) -> String {
+    input
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
 }
 
 #[cfg(test)]
@@ -412,5 +580,55 @@ mod tests {
         assert!(is_raw_extension("NEF"));
         assert!(!is_raw_extension("jpg"));
         assert!(!is_raw_extension("png"));
+    }
+
+    #[test]
+    fn parses_xmp_summary_from_attributes_and_rdf_elements() {
+        let xmp = r#"<?xpacket begin="" id="synthetic"?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/">
+  <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+    <rdf:Description xmp:Rating="4" xmp:Label="Green">
+      <dc:title><rdf:Alt><rdf:li xml:lang="x-default">Sunset &amp; Ridge</rdf:li></rdf:Alt></dc:title>
+      <dc:subject><rdf:Bag><rdf:li>landscape</rdf:li><rdf:li>mountain</rdf:li></rdf:Bag></dc:subject>
+    </rdf:Description>
+  </rdf:RDF>
+</x:xmpmeta>
+<?xpacket end="w"?>"#;
+
+        let summary = parse_xmp_summary(xmp).expect("expected parsed XmpSummary");
+        assert_eq!(summary.rating, Some(4));
+        assert_eq!(summary.label.as_deref(), Some("Green"));
+        assert_eq!(summary.title.as_deref(), Some("Sunset & Ridge"));
+        assert_eq!(summary.subjects, vec!["landscape", "mountain"]);
+    }
+
+    #[test]
+    fn parses_xmp_summary_from_element_tags_and_single_quotes() {
+        let xmp = r#"<x:xmpmeta><rdf:Description xmp:Label='Select'>
+            <xmp:Rating>-1</xmp:Rating>
+            <dc:title>Studio Frame</dc:title>
+        </rdf:Description></x:xmpmeta>"#;
+
+        let summary = parse_xmp_summary(xmp).expect("expected parsed XmpSummary");
+        assert_eq!(summary.rating, Some(-1));
+        assert_eq!(summary.label.as_deref(), Some("Select"));
+        assert_eq!(summary.title.as_deref(), Some("Studio Frame"));
+        assert!(summary.subjects.is_empty());
+    }
+
+    #[test]
+    fn handles_malformed_or_empty_xmp_summary_gracefully() {
+        assert_eq!(parse_xmp_summary(""), None);
+        assert_eq!(
+            parse_xmp_summary(r#"<x:xmpmeta><rdf:RDF/></x:xmpmeta>"#),
+            None
+        );
+        // Non-numeric rating and empty label, plus unclosed quote / unclosed rdf:li.
+        assert_eq!(
+            parse_xmp_summary(
+                r#"<rdf:Description xmp:Rating="abc" xmp:Label=""><dc:title><rdf:Alt><rdf:li>unclosed</dc:title></rdf:Description>"#
+            ),
+            None
+        );
     }
 }
