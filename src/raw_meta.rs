@@ -1,5 +1,8 @@
 use crate::focus::{compute_jpeg_preview_focus_score, FocusScore};
-use crate::model::{normalize_extension, EmbeddedJpegPreviewInfo, FaceRegion, XmpSummary};
+use crate::model::{
+    normalize_extension, EmbeddedJpegPreviewInfo, FaceRegion, SelectionDecision, SelectionReport,
+    SelectionXmpWriteSummary, SidecarWriteErrorEntry, XmpSummary,
+};
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
@@ -859,27 +862,76 @@ pub fn escape_xml(input: &str) -> String {
 /// Builds a well-formed XMP packet string from [`XmpSummary`] fields with XML escaping.
 #[must_use]
 pub fn build_xmp_packet(summary: &XmpSummary) -> String {
+    build_xmp_packet_with_selection(Some(summary), None)
+}
+
+/// Builds a well-formed XMP packet string recording a [`SelectionDecision`] (and optional
+/// [`XmpSummary`] fields) using the `zorya:` namespace (`zorya:decision` and, for rejects,
+/// `zorya:rejectionReasons` as an `rdf:Seq` of reason codes). All interpolated values are
+/// XML-escaped.
+#[must_use]
+pub fn build_selection_xmp_packet(
+    summary: Option<&XmpSummary>,
+    decision: &SelectionDecision,
+) -> String {
+    build_xmp_packet_with_selection(summary, Some(decision))
+}
+
+fn build_xmp_packet_with_selection(
+    summary: Option<&XmpSummary>,
+    decision: Option<&SelectionDecision>,
+) -> String {
     let mut attrs = String::new();
-    if let Some(rating) = summary.rating {
-        attrs.push_str(&format!(r#" xmp:Rating="{rating}""#));
-    }
-    if let Some(label) = summary.label.as_deref() {
-        attrs.push_str(&format!(r#" xmp:Label="{}""#, escape_xml(label)));
+    let mut namespaces = String::from(
+        r#"xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmlns:dc="http://purl.org/dc/elements/1.1/""#,
+    );
+
+    if let Some(summary) = summary {
+        if let Some(rating) = summary.rating {
+            attrs.push_str(&format!(r#" xmp:Rating="{rating}""#));
+        }
+        if let Some(label) = summary.label.as_deref() {
+            attrs.push_str(&format!(r#" xmp:Label="{}""#, escape_xml(label)));
+        }
     }
 
     let mut body = String::new();
-    if let Some(title) = summary.title.as_deref() {
-        body.push_str(&format!(
-            "\n      <dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">{}</rdf:li></rdf:Alt></dc:title>",
-            escape_xml(title)
-        ));
-    }
-    if !summary.subjects.is_empty() {
-        body.push_str("\n      <dc:subject><rdf:Bag>");
-        for subject in &summary.subjects {
-            body.push_str(&format!("<rdf:li>{}</rdf:li>", escape_xml(subject)));
+    if let Some(summary) = summary {
+        if let Some(title) = summary.title.as_deref() {
+            body.push_str(&format!(
+                "\n      <dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">{}</rdf:li></rdf:Alt></dc:title>",
+                escape_xml(title)
+            ));
         }
-        body.push_str("</rdf:Bag></dc:subject>");
+        if !summary.subjects.is_empty() {
+            body.push_str("\n      <dc:subject><rdf:Bag>");
+            for subject in &summary.subjects {
+                body.push_str(&format!("<rdf:li>{}</rdf:li>", escape_xml(subject)));
+            }
+            body.push_str("</rdf:Bag></dc:subject>");
+        }
+    }
+
+    if let Some(decision) = decision {
+        namespaces.push_str(r#" xmlns:zorya="http://ns.zorya-suite.org/photo/1.0/""#);
+        let decision_str = match decision {
+            SelectionDecision::Keep => "Keep",
+            SelectionDecision::Reject(_) => "Reject",
+        };
+        attrs.push_str(&format!(
+            r#" zorya:decision="{}""#,
+            escape_xml(decision_str)
+        ));
+
+        if let SelectionDecision::Reject(reasons) = decision {
+            if !reasons.is_empty() {
+                body.push_str("\n      <zorya:rejectionReasons><rdf:Seq>");
+                for reason in reasons {
+                    body.push_str(&format!("<rdf:li>{}</rdf:li>", escape_xml(reason.code())));
+                }
+                body.push_str("</rdf:Seq></zorya:rejectionReasons>");
+            }
+        }
     }
 
     if body.is_empty() {
@@ -887,7 +939,7 @@ pub fn build_xmp_packet(summary: &XmpSummary) -> String {
             "<?xpacket begin=\"\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n\
 <x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n  \
 <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n    \
-<rdf:Description xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\"{attrs}/>\n  \
+<rdf:Description {namespaces}{attrs}/>\n  \
 </rdf:RDF>\n\
 </x:xmpmeta>\n\
 <?xpacket end=\"w\"?>\n"
@@ -897,7 +949,7 @@ pub fn build_xmp_packet(summary: &XmpSummary) -> String {
             "<?xpacket begin=\"\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n\
 <x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n  \
 <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n    \
-<rdf:Description xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\"{attrs}>{body}\n    \
+<rdf:Description {namespaces}{attrs}>{body}\n    \
 </rdf:Description>\n  \
 </rdf:RDF>\n\
 </x:xmpmeta>\n\
@@ -999,6 +1051,44 @@ pub fn write_sidecar_xmp_for_raw_atomic(
     let sidecar_path = raw_path.with_extension("xmp");
     write_sidecar_xmp_atomic(&sidecar_path, xmp_content, overwrite)?;
     Ok(sidecar_path)
+}
+
+/// Atomically writes one `<stem>.xmp` sidecar per evaluated candidate in `report` recording its
+/// selection decision (`zorya:decision`) and, for rejects, `zorya:rejectionReasons`.
+///
+/// Safety guarantees:
+/// - Never modifies or rewrites the original RAW/image file.
+/// - Never overwrites an existing `<stem>.xmp` (matched case-insensitively via
+///   [`find_sidecar_xmp_path`]); existing sidecars are skipped and counted in `skipped_existing`.
+/// - Per-file write errors are collected non-fatally in `errors` / `error_details`.
+#[must_use]
+pub fn write_selection_sidecars(report: &SelectionReport) -> SelectionXmpWriteSummary {
+    let mut summary = SelectionXmpWriteSummary::default();
+
+    for item in &report.items {
+        let raw_path = &item.candidate.path;
+        if find_sidecar_xmp_path(raw_path).is_some() || raw_path.with_extension("xmp").exists() {
+            summary.skipped_existing += 1;
+            continue;
+        }
+
+        let packet =
+            build_selection_xmp_packet(item.candidate.effective_xmp_summary(), &item.decision);
+
+        match write_sidecar_xmp_for_raw_atomic(raw_path, &packet, false) {
+            Ok(_) => summary.written += 1,
+            Err(XmpWriteError::TargetAlreadyExists(_)) => summary.skipped_existing += 1,
+            Err(err) => {
+                summary.errors += 1;
+                summary.error_details.push(SidecarWriteErrorEntry {
+                    path: raw_path.clone(),
+                    message: err.to_string(),
+                });
+            }
+        }
+    }
+
+    summary
 }
 
 #[cfg(test)]
@@ -1595,5 +1685,146 @@ mod tests {
             extract_exif_datetime_original_from_jpeg(b"not a jpeg"),
             None
         );
+    }
+
+    fn make_raw_test_candidate(
+        path: PathBuf,
+        ext: Option<&str>,
+        byte_size: u64,
+    ) -> crate::model::PhotoCandidate {
+        let file_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_string();
+        crate::model::PhotoCandidate {
+            path,
+            file_name,
+            extension: ext.map(normalize_extension),
+            byte_size,
+            embedded_preview: None,
+            preview_hash: None,
+            focus_score: None,
+            exif_datetime_original: None,
+            face_regions: None,
+            face_focus_scores: None,
+            embedded_xmp: None,
+            xmp_summary: None,
+            sidecar_xmp: None,
+            sidecar_xmp_summary: None,
+        }
+    }
+
+    #[test]
+    fn write_selection_sidecars_writes_keep_and_reject_skips_existing_and_preserves_raw() {
+        use crate::model::{EvaluatedPhoto, RejectionReason};
+
+        let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "zorya_photo_selection_xmp_{}_{}",
+            std::process::id(),
+            seq
+        ));
+        fs::create_dir_all(&dir).expect("create temp dir");
+
+        let keep_raw = dir.join("keep_001.cr3");
+        let keep_raw_bytes = b"synthetic-keep-raw-bytes".to_vec();
+        fs::write(&keep_raw, &keep_raw_bytes).expect("write keep raw");
+
+        let reject_raw = dir.join("reject_002.txt");
+        let reject_raw_bytes = b"synthetic-reject-bytes".to_vec();
+        fs::write(&reject_raw, &reject_raw_bytes).expect("write reject raw");
+
+        let existing_raw = dir.join("existing_003.cr3");
+        let existing_raw_bytes = b"synthetic-existing-raw".to_vec();
+        fs::write(&existing_raw, &existing_raw_bytes).expect("write existing raw");
+        let existing_xmp = dir.join("existing_003.XMP");
+        let existing_xmp_bytes = b"pre-existing-sidecar-must-remain-untouched".to_vec();
+        fs::write(&existing_xmp, &existing_xmp_bytes).expect("write existing sidecar");
+
+        let missing_dir_raw = dir.join("does_not_exist_dir").join("err_004.cr3");
+
+        let mut keep_cand = make_raw_test_candidate(keep_raw.clone(), Some("cr3"), 1024);
+        keep_cand.xmp_summary = Some(XmpSummary {
+            rating: Some(5),
+            label: Some(String::from("Green & Pick")),
+            ..XmpSummary::default()
+        });
+
+        let reject_cand = make_raw_test_candidate(reject_raw.clone(), Some("txt"), 0);
+        let existing_cand = make_raw_test_candidate(existing_raw.clone(), Some("cr3"), 1024);
+        let err_cand = make_raw_test_candidate(missing_dir_raw.clone(), Some("cr3"), 1024);
+
+        let report = SelectionReport {
+            total_scanned: 4,
+            kept: 2,
+            rejected: 2,
+            duplicate_group_count: 0,
+            duplicate_groups: Vec::new(),
+            burst_group_count: 0,
+            burst_groups: Vec::new(),
+            selection_xmp_write: None,
+            items: vec![
+                EvaluatedPhoto {
+                    candidate: keep_cand,
+                    decision: SelectionDecision::Keep,
+                },
+                EvaluatedPhoto {
+                    candidate: reject_cand,
+                    decision: SelectionDecision::Reject(vec![
+                        RejectionReason::UnsupportedExtension,
+                        RejectionReason::EmptyFile,
+                    ]),
+                },
+                EvaluatedPhoto {
+                    candidate: existing_cand,
+                    decision: SelectionDecision::Keep,
+                },
+                EvaluatedPhoto {
+                    candidate: err_cand,
+                    decision: SelectionDecision::Keep,
+                },
+            ],
+        };
+
+        let summary = write_selection_sidecars(&report);
+        assert_eq!(summary.written, 2);
+        assert_eq!(summary.skipped_existing, 1);
+        assert_eq!(summary.errors, 1);
+        assert_eq!(summary.error_details.len(), 1);
+        assert_eq!(summary.error_details[0].path, missing_dir_raw);
+
+        // Verify Keep sidecar content.
+        let keep_xmp = fs::read_to_string(dir.join("keep_001.xmp")).expect("read keep xmp");
+        assert!(keep_xmp.contains(r#"xmlns:zorya="http://ns.zorya-suite.org/photo/1.0/""#));
+        assert!(keep_xmp.contains(r#"zorya:decision="Keep""#));
+        assert!(keep_xmp.contains(r#"xmp:Rating="5""#));
+        assert!(keep_xmp.contains(r#"xmp:Label="Green &amp; Pick""#));
+        assert!(!keep_xmp.contains("zorya:rejectionReasons"));
+
+        // Verify Reject sidecar content.
+        let reject_xmp = fs::read_to_string(dir.join("reject_002.xmp")).expect("read reject xmp");
+        assert!(reject_xmp.contains(r#"zorya:decision="Reject""#));
+        assert!(reject_xmp.contains(
+            "<zorya:rejectionReasons><rdf:Seq><rdf:li>UnsupportedExtension</rdf:li><rdf:li>EmptyFile</rdf:li></rdf:Seq></zorya:rejectionReasons>"
+        ));
+
+        // Verify original RAW files and pre-existing sidecar are byte-for-byte unchanged.
+        assert_eq!(fs::read(&keep_raw).expect("read keep raw"), keep_raw_bytes);
+        assert_eq!(
+            fs::read(&reject_raw).expect("read reject raw"),
+            reject_raw_bytes
+        );
+        assert_eq!(
+            fs::read(&existing_raw).expect("read existing raw"),
+            existing_raw_bytes
+        );
+        assert_eq!(
+            fs::read(&existing_xmp).expect("read existing xmp"),
+            existing_xmp_bytes
+        );
+        assert!(!dir.join("existing_003.xmp").exists());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

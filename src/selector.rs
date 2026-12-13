@@ -415,6 +415,7 @@ pub fn evaluate_candidates(
         duplicate_groups,
         burst_group_count,
         burst_groups,
+        selection_xmp_write: None,
         items,
     }
 }

@@ -415,6 +415,7 @@ mod tests {
             duplicate_groups: Vec::new(),
             burst_group_count: 0,
             burst_groups: Vec::new(),
+            selection_xmp_write: None,
             items: Vec::new(),
         };
 
@@ -492,6 +493,7 @@ mod tests {
                 numbers: vec![1, 2],
                 paths: vec![kept_second.path.clone()],
             }],
+            selection_xmp_write: None,
             items: vec![
                 EvaluatedPhoto {
                     candidate: rejected_first,

@@ -180,6 +180,20 @@ pub enum RejectionReason {
     XmpFilterMismatch,
 }
 
+impl RejectionReason {
+    /// Returns a stable machine-readable code for this rejection reason.
+    #[must_use]
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::UnsupportedExtension => "UnsupportedExtension",
+            Self::EmptyFile => "EmptyFile",
+            Self::BelowMinSize => "BelowMinSize",
+            Self::AboveMaxSize => "AboveMaxSize",
+            Self::XmpFilterMismatch => "XmpFilterMismatch",
+        }
+    }
+}
+
 impl fmt::Display for RejectionReason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -237,6 +251,23 @@ pub struct BurstGroup {
     pub paths: Vec<PathBuf>,
 }
 
+/// Non-fatal per-file error recorded while writing selection XMP sidecars.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SidecarWriteErrorEntry {
+    pub path: PathBuf,
+    pub message: String,
+}
+
+/// Summary of an opt-in selection XMP sidecar write pass (`--write-selection-xmp`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct SelectionXmpWriteSummary {
+    pub written: usize,
+    pub skipped_existing: usize,
+    pub errors: usize,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub error_details: Vec<SidecarWriteErrorEntry>,
+}
+
 /// Structured summary of a selection pass across a set of candidates.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SelectionReport {
@@ -247,6 +278,8 @@ pub struct SelectionReport {
     pub duplicate_groups: Vec<DuplicateGroup>,
     pub burst_group_count: usize,
     pub burst_groups: Vec<BurstGroup>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selection_xmp_write: Option<SelectionXmpWriteSummary>,
     pub items: Vec<EvaluatedPhoto>,
 }
 

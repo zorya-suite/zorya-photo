@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use zorya_photo::{
     extract_raw_metadata_from_file, plan_preview_export_path, render_selection_html_with_options,
-    scan_and_select, SelectionCriteria, SelectionDecision, SelectionReport, ViewerOptions,
+    scan_and_select, write_selection_sidecars, SelectionCriteria, SelectionDecision,
+    SelectionReport, ViewerOptions,
 };
 
 #[derive(Debug, Parser)]
@@ -53,6 +54,10 @@ struct Cli {
     /// Optional output path for writing a static self-contained HTML contact sheet
     #[arg(long, value_name = "FILE")]
     viewer_html: Option<PathBuf>,
+
+    /// Opt-in: write <stem>.xmp selection decision sidecars next to candidates (never overwrites existing)
+    #[arg(long)]
+    write_selection_xmp: bool,
 }
 
 #[derive(Debug, Default)]
@@ -74,13 +79,25 @@ fn main() -> ExitCode {
         ..SelectionCriteria::default()
     };
 
-    let report = match scan_and_select(&cli.path, &criteria) {
+    let mut report = match scan_and_select(&cli.path, &criteria) {
         Ok(report) => report,
         Err(err) => {
             eprintln!("error: {err}");
             return ExitCode::FAILURE;
         }
     };
+
+    if cli.write_selection_xmp {
+        let xmp_summary = write_selection_sidecars(&report);
+        for err_entry in &xmp_summary.error_details {
+            eprintln!(
+                "warning: failed to write selection XMP for {}: {}",
+                err_entry.path.display(),
+                err_entry.message
+            );
+        }
+        report.selection_xmp_write = Some(xmp_summary);
+    }
 
     let export_stats = if let Some(output_dir) = cli.export_previews.as_deref() {
         match export_previews(&report, output_dir) {
@@ -114,6 +131,12 @@ fn main() -> ExitCode {
         }
     } else {
         print_human_report(&report);
+        if let Some(xmp_stats) = report.selection_xmp_write.as_ref() {
+            println!(
+                "Selection XMP sidecars: written: {} | skipped-existing: {} | errors: {}",
+                xmp_stats.written, xmp_stats.skipped_existing, xmp_stats.errors
+            );
+        }
         if let Some(stats) = export_stats {
             println!(
                 "Previews exported: {} | Skipped (no preview): {} | Skipped (already exists): {}",
