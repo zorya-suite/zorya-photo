@@ -1,3 +1,4 @@
+pub mod focus;
 pub mod model;
 pub mod raw_meta;
 pub mod scanner;
@@ -5,6 +6,7 @@ pub mod selector;
 
 use std::path::Path;
 
+pub use focus::{compute_grayscale_focus_score, FocusScore};
 pub use model::{
     normalize_extension, DuplicateGroup, EmbeddedJpegPreviewInfo, EvaluatedPhoto, PhotoCandidate,
     RejectionReason, SelectionCriteria, SelectionDecision, SelectionReport, XmpSummary,
