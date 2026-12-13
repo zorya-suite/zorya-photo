@@ -158,8 +158,8 @@ fn export_previews(report: &SelectionReport, output_dir: &Path) -> std::io::Resu
 
 fn print_human_report(report: &SelectionReport) {
     println!(
-        "Scanned: {} | Kept: {} | Rejected: {}",
-        report.total_scanned, report.kept, report.rejected
+        "Scanned: {} | Kept: {} | Rejected: {} | Duplicate groups: {}",
+        report.total_scanned, report.kept, report.rejected, report.duplicate_group_count
     );
 
     for item in &report.items {
@@ -210,6 +210,25 @@ fn print_human_report(report: &SelectionReport) {
                     extra_suffix,
                     reason_text.join(", ")
                 );
+            }
+        }
+    }
+
+    if !report.duplicate_groups.is_empty() {
+        println!(
+            "Duplicate preview groups ({}):",
+            report.duplicate_group_count
+        );
+        for (idx, group) in report.duplicate_groups.iter().enumerate() {
+            println!(
+                "  Group {}: hash={:#018x}, preview_len={} bytes ({} files)",
+                idx + 1,
+                group.preview_hash,
+                group.preview_len,
+                group.paths.len()
+            );
+            for path in &group.paths {
+                println!("    - {}", path.display());
             }
         }
     }

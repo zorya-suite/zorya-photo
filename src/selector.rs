@@ -1,7 +1,9 @@
 use crate::model::{
-    EvaluatedPhoto, PhotoCandidate, RejectionReason, SelectionCriteria, SelectionDecision,
-    SelectionReport,
+    DuplicateGroup, EvaluatedPhoto, PhotoCandidate, RejectionReason, SelectionCriteria,
+    SelectionDecision, SelectionReport,
 };
+use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 /// Evaluates a single `PhotoCandidate` deterministically against `SelectionCriteria`.
 #[must_use]
@@ -96,6 +98,41 @@ fn matches_xmp_filters(candidate: &PhotoCandidate, criteria: &SelectionCriteria)
     true
 }
 
+/// Groups candidates sharing the same embedded JPEG preview hash AND byte length
+/// (groups of 2 or more). Candidates without an embedded preview are never grouped.
+///
+/// Output is deterministic: groups are sorted by `(preview_hash, preview_len)` ascending,
+/// and paths within each group are sorted ascending. Report-only; does not alter decisions.
+#[must_use]
+pub fn detect_duplicate_groups(candidates: &[PhotoCandidate]) -> Vec<DuplicateGroup> {
+    let mut buckets: BTreeMap<(u64, usize), Vec<PathBuf>> = BTreeMap::new();
+
+    for candidate in candidates {
+        if let (Some(preview), Some(hash)) = (candidate.embedded_preview, candidate.preview_hash) {
+            buckets
+                .entry((hash, preview.byte_len))
+                .or_default()
+                .push(candidate.path.clone());
+        }
+    }
+
+    buckets
+        .into_iter()
+        .filter_map(|((preview_hash, preview_len), mut paths)| {
+            if paths.len() >= 2 {
+                paths.sort();
+                Some(DuplicateGroup {
+                    preview_hash,
+                    preview_len,
+                    paths,
+                })
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
 /// Evaluates all candidates against `criteria` and produces a deterministic `SelectionReport`.
 #[must_use]
 pub fn evaluate_candidates(
@@ -110,11 +147,15 @@ pub fn evaluate_candidates(
     let kept = items.iter().filter(|item| item.decision.is_keep()).count();
     let total_scanned = items.len();
     let rejected = total_scanned - kept;
+    let duplicate_groups = detect_duplicate_groups(candidates);
+    let duplicate_group_count = duplicate_groups.len();
 
     SelectionReport {
         total_scanned,
         kept,
         rejected,
+        duplicate_group_count,
+        duplicate_groups,
         items,
     }
 }
@@ -131,6 +172,7 @@ mod tests {
             extension: ext.map(str::to_string),
             byte_size,
             embedded_preview: None,
+            preview_hash: None,
             embedded_xmp: None,
             xmp_summary: None,
             sidecar_xmp: None,
@@ -309,6 +351,97 @@ mod tests {
         assert_eq!(
             report.items[1].decision,
             SelectionDecision::Reject(vec![RejectionReason::XmpFilterMismatch])
+        );
+    }
+
+    #[test]
+    fn detects_exact_duplicate_preview_groups_deterministically_without_altering_decisions() {
+        use crate::model::EmbeddedJpegPreviewInfo;
+
+        let mut dup_b = make_candidate("b_shot.cr3", Some("cr3"), 4096);
+        dup_b.embedded_preview = Some(EmbeddedJpegPreviewInfo {
+            offset: 8,
+            byte_len: 512,
+        });
+        dup_b.preview_hash = Some(0x2000);
+
+        let mut dup_a = make_candidate("a_shot.dng", Some("dng"), 4096);
+        dup_a.embedded_preview = Some(EmbeddedJpegPreviewInfo {
+            offset: 16,
+            byte_len: 512,
+        });
+        dup_a.preview_hash = Some(0x2000);
+
+        // Same hash as dup_a/dup_b, but different byte_len -> must NOT be grouped with them.
+        let mut same_hash_diff_len = make_candidate("c_diff_len.tiff", Some("tiff"), 4096);
+        same_hash_diff_len.embedded_preview = Some(EmbeddedJpegPreviewInfo {
+            offset: 8,
+            byte_len: 513,
+        });
+        same_hash_diff_len.preview_hash = Some(0x2000);
+
+        // Earlier hash group (0x1000 < 0x2000) to verify deterministic hash sorting.
+        let mut early_2 = make_candidate("z_early.cr3", Some("cr3"), 2048);
+        early_2.embedded_preview = Some(EmbeddedJpegPreviewInfo {
+            offset: 4,
+            byte_len: 256,
+        });
+        early_2.preview_hash = Some(0x1000);
+
+        let mut early_1 = make_candidate("m_early.cr3", Some("cr3"), 2048);
+        early_1.embedded_preview = Some(EmbeddedJpegPreviewInfo {
+            offset: 4,
+            byte_len: 256,
+        });
+        early_1.preview_hash = Some(0x1000);
+
+        // Unique preview and no-preview candidates -> never grouped.
+        let mut unique = make_candidate("unique.cr3", Some("cr3"), 3000);
+        unique.embedded_preview = Some(EmbeddedJpegPreviewInfo {
+            offset: 4,
+            byte_len: 256,
+        });
+        unique.preview_hash = Some(0x3000);
+
+        let no_preview_1 = make_candidate("no_prev_1.dng", Some("dng"), 1024);
+        let no_preview_2 = make_candidate("no_prev_2.dng", Some("dng"), 1024);
+
+        let report = evaluate_candidates(
+            &[
+                dup_b,
+                same_hash_diff_len,
+                early_2,
+                dup_a,
+                unique,
+                early_1,
+                no_preview_1,
+                no_preview_2,
+            ],
+            &SelectionCriteria::default(),
+        );
+
+        // Decisions remain untouched (report-only, no auto-rejection).
+        assert_eq!(report.total_scanned, 8);
+        assert_eq!(report.kept, 8);
+        assert_eq!(report.rejected, 0);
+
+        assert_eq!(report.duplicate_group_count, 2);
+        assert_eq!(report.duplicate_groups.len(), 2);
+
+        // Group 0: hash 0x1000, paths sorted ascending.
+        assert_eq!(report.duplicate_groups[0].preview_hash, 0x1000);
+        assert_eq!(report.duplicate_groups[0].preview_len, 256);
+        assert_eq!(
+            report.duplicate_groups[0].paths,
+            vec![PathBuf::from("m_early.cr3"), PathBuf::from("z_early.cr3")]
+        );
+
+        // Group 1: hash 0x2000, len 512 (excludes 513-byte same_hash_diff_len).
+        assert_eq!(report.duplicate_groups[1].preview_hash, 0x2000);
+        assert_eq!(report.duplicate_groups[1].preview_len, 512);
+        assert_eq!(
+            report.duplicate_groups[1].paths,
+            vec![PathBuf::from("a_shot.dng"), PathBuf::from("b_shot.cr3")]
         );
     }
 }

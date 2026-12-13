@@ -61,6 +61,8 @@ pub struct PhotoCandidate {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub embedded_preview: Option<EmbeddedJpegPreviewInfo>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub preview_hash: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub embedded_xmp: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub xmp_summary: Option<XmpSummary>,
@@ -184,12 +186,22 @@ pub struct EvaluatedPhoto {
     pub decision: SelectionDecision,
 }
 
+/// Group of candidates sharing an identical embedded JPEG preview hash and byte length.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DuplicateGroup {
+    pub preview_hash: u64,
+    pub preview_len: usize,
+    pub paths: Vec<PathBuf>,
+}
+
 /// Structured summary of a selection pass across a set of candidates.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SelectionReport {
     pub total_scanned: usize,
     pub kept: usize,
     pub rejected: usize,
+    pub duplicate_group_count: usize,
+    pub duplicate_groups: Vec<DuplicateGroup>,
     pub items: Vec<EvaluatedPhoto>,
 }
 
@@ -208,6 +220,7 @@ mod tests {
             extension: ext.map(normalize_extension),
             byte_size: 1024,
             embedded_preview: None,
+            preview_hash: None,
             embedded_xmp: None,
             xmp_summary: None,
             sidecar_xmp: None,

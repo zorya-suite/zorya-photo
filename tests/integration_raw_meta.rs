@@ -425,3 +425,80 @@ fn scan_and_select_and_cli_apply_xmp_filters_with_sidecar_precedence() {
         assert_eq!(&after, original, "fixture {name} must not be modified");
     }
 }
+
+#[test]
+fn scan_and_select_and_cli_report_duplicate_preview_groups_read_only() {
+    let temp = TempTestDir::new("duplicate_groups");
+    let root = temp.path();
+
+    let shared_preview = synthetic_jpeg(b"shared_burst_preview_bytes");
+    let other_preview = synthetic_jpeg(b"distinct_shot_preview_bytes");
+
+    let mut raw_1 = vec![0x49, 0x49, 0x2A, 0x00, 0x08, 0x00];
+    raw_1.extend_from_slice(&shared_preview);
+
+    // Different RAW container header/size, identical embedded preview bytes.
+    let mut raw_2 = vec![0x4D, 0x4D, 0x00, 0x2A, 0xFF, 0xEE, 0xDD, 0xCC, 0xBB, 0xAA];
+    raw_2.extend_from_slice(&shared_preview);
+
+    let mut raw_unique = vec![0x49, 0x49, 0x2A, 0x00];
+    raw_unique.extend_from_slice(&other_preview);
+
+    let no_preview_a = b"synthetic-raw-without-preview-a".to_vec();
+    let no_preview_b = b"synthetic-raw-without-preview-b".to_vec();
+
+    let fixtures: Vec<(&str, Vec<u8>)> = vec![
+        ("burst_02.dng", raw_2),
+        ("burst_01.CR3", raw_1),
+        ("unique.dng", raw_unique),
+        ("no_prev_a.dng", no_preview_a),
+        ("no_prev_b.dng", no_preview_b),
+    ];
+    for (name, bytes) in &fixtures {
+        fs::write(root.join(name), bytes).expect("write synthetic fixture");
+    }
+
+    let report = scan_and_select(root, &SelectionCriteria::default())
+        .expect("scan_and_select with duplicate detection");
+
+    // Report-only: all 5 valid RAW files are still Kept.
+    assert_eq!(report.total_scanned, 5);
+    assert_eq!(report.kept, 5);
+    assert_eq!(report.rejected, 0);
+    assert_eq!(report.duplicate_group_count, 1);
+    assert_eq!(report.duplicate_groups.len(), 1);
+    assert_eq!(report.duplicate_groups[0].preview_len, shared_preview.len());
+    assert_eq!(
+        report.duplicate_groups[0].paths,
+        vec![root.join("burst_01.CR3"), root.join("burst_02.dng")]
+    );
+
+    let bin = env!("CARGO_BIN_EXE_zorya-photo");
+    let human = Command::new(bin)
+        .arg(root)
+        .output()
+        .expect("run CLI duplicate detection");
+    assert!(human.status.success());
+    let human_stdout = String::from_utf8(human.stdout).expect("human stdout utf8");
+    assert!(human_stdout.contains("Duplicate groups: 1"));
+    assert!(human_stdout.contains("Duplicate preview groups (1):"));
+    assert!(human_stdout.contains("burst_01.CR3"));
+    assert!(human_stdout.contains("burst_02.dng"));
+
+    let json_out = Command::new(bin)
+        .arg(root)
+        .arg("--json")
+        .output()
+        .expect("run CLI --json duplicate detection");
+    assert!(json_out.status.success());
+    let json_stdout = String::from_utf8(json_out.stdout).expect("json stdout utf8");
+    assert!(json_stdout.contains("\"duplicate_group_count\": 1"));
+    assert!(json_stdout.contains("\"duplicate_groups\""));
+    assert!(json_stdout.contains("\"preview_hash\""));
+
+    // Originals remain byte-for-byte unmodified.
+    for (name, original) in &fixtures {
+        let after = fs::read(root.join(name)).expect("re-read fixture");
+        assert_eq!(&after, original, "fixture {name} must not be modified");
+    }
+}

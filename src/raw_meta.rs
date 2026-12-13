@@ -24,11 +24,20 @@ pub struct EmbeddedJpegPreview {
     pub bytes: Vec<u8>,
 }
 
+const FNV1A_64_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV1A_64_PRIME: u64 = 0x0000_0100_0000_01b3;
+
 impl EmbeddedJpegPreview {
     /// Returns the length in bytes of the extracted JPEG preview.
     #[must_use]
     pub fn byte_len(&self) -> usize {
         self.bytes.len()
+    }
+
+    /// Computes the deterministic 64-bit FNV-1a hash of the preview bytes.
+    #[must_use]
+    pub fn fnv1a_64_hash(&self) -> u64 {
+        fnv1a_64(&self.bytes)
     }
 
     /// Returns lightweight serializable metadata without cloning the preview payload.
@@ -41,10 +50,22 @@ impl EmbeddedJpegPreview {
     }
 }
 
+/// Computes a deterministic 64-bit FNV-1a hash over `bytes` with zero external dependencies.
+#[must_use]
+pub fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut hash = FNV1A_64_OFFSET_BASIS;
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(FNV1A_64_PRIME);
+    }
+    hash
+}
+
 /// Read-only metadata extracted from a RAW file without decoding sensor data.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RawMetadata {
     pub jpeg_preview: Option<EmbeddedJpegPreview>,
+    pub preview_hash: Option<u64>,
     pub xmp: Option<String>,
     pub xmp_summary: Option<XmpSummary>,
 }
@@ -148,10 +169,15 @@ pub fn extract_raw_metadata_from_file(path: &Path) -> std::io::Result<RawMetadat
 /// Extracts an embedded JPEG preview and embedded XMP packet from an in-memory byte slice.
 #[must_use]
 pub fn extract_raw_metadata_from_bytes(bytes: &[u8]) -> RawMetadata {
+    let jpeg_preview = extract_embedded_jpeg_preview(bytes);
+    let preview_hash = jpeg_preview
+        .as_ref()
+        .map(EmbeddedJpegPreview::fnv1a_64_hash);
     let xmp = extract_embedded_xmp(bytes);
     let xmp_summary = xmp.as_deref().and_then(parse_xmp_summary);
     RawMetadata {
-        jpeg_preview: extract_embedded_jpeg_preview(bytes),
+        jpeg_preview,
+        preview_hash,
         xmp,
         xmp_summary,
     }
@@ -829,6 +855,21 @@ mod tests {
         assert_eq!(
             plan_preview_export_path(Path::new("/src/IMG_0001.CR3"), Path::new("/out/previews")),
             Some(PathBuf::from("/out/previews/IMG_0001_preview.jpg"))
+        );
+    }
+
+    #[test]
+    fn fnv1a_64_is_deterministic_and_sensitive_to_content() {
+        let jpeg_a = synthetic_jpeg(b"identical_preview");
+        let jpeg_b = synthetic_jpeg(b"different_preview");
+        assert_eq!(fnv1a_64(&jpeg_a), fnv1a_64(&jpeg_a));
+        assert_ne!(fnv1a_64(&jpeg_a), fnv1a_64(&jpeg_b));
+
+        let meta_a = extract_raw_metadata_from_bytes(&jpeg_a);
+        assert_eq!(meta_a.preview_hash, Some(fnv1a_64(&jpeg_a)));
+        assert_eq!(
+            extract_raw_metadata_from_bytes(b"no-preview").preview_hash,
+            None
         );
     }
 }
