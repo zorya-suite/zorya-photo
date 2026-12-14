@@ -1,0 +1,428 @@
+use clap::{Parser, ValueEnum};
+use std::fs::{self, OpenOptions};
+use std::io::{ErrorKind, Write};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use zorya_photo::{
+    apply_favorites, apply_sort, extract_raw_metadata_from_file, load_favorites_file,
+    plan_preview_export_path, render_selection_html_with_options, scan_and_select,
+    write_selection_csv, write_selection_sidecars, SelectionCriteria, SelectionDecision,
+    SelectionReport, SortMode, ViewerOptions,
+};
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
+enum CliSortMode {
+    #[default]
+    None,
+    Name,
+    Focus,
+    Rating,
+    Datetime,
+    #[value(name = "favorites-first")]
+    FavoritesFirst,
+}
+
+impl From<CliSortMode> for SortMode {
+    fn from(mode: CliSortMode) -> Self {
+        match mode {
+            CliSortMode::None => Self::None,
+            CliSortMode::Name => Self::Name,
+            CliSortMode::Focus => Self::Focus,
+            CliSortMode::Rating => Self::Rating,
+            CliSortMode::Datetime => Self::Datetime,
+            CliSortMode::FavoritesFirst => Self::FavoritesFirst,
+        }
+    }
+}
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "zorya-photo",
+    version,
+    about = "Minimal deterministic photo selection and culling CLI"
+)]
+struct Cli {
+    /// Target directory containing photo files to evaluate
+    path: PathBuf,
+
+    /// Minimum file size in bytes required to keep a candidate
+    #[arg(long, default_value_t = 0)]
+    min_bytes: u64,
+
+    /// Optional maximum file size in bytes allowed to keep a candidate
+    #[arg(long)]
+    max_bytes: Option<u64>,
+
+    /// Traverse subdirectories recursively
+    #[arg(short, long)]
+    recursive: bool,
+
+    /// Output the selection report as pretty-printed JSON
+    #[arg(long)]
+    json: bool,
+
+    /// Optional output directory for writing extracted embedded JPEG previews
+    #[arg(long, value_name = "DIR")]
+    export_previews: Option<PathBuf>,
+
+    /// Optional minimum inclusive XMP rating required to keep a candidate
+    #[arg(long, allow_negative_numbers = true)]
+    min_rating: Option<i8>,
+
+    /// Optional XMP label required to keep a candidate (case-insensitive)
+    #[arg(long, value_name = "LABEL")]
+    require_label: Option<String>,
+
+    /// Optional XMP subject/keyword required to keep a candidate (case-insensitive)
+    #[arg(long, value_name = "SUBJECT")]
+    require_subject: Option<String>,
+
+    /// Optional output path for writing a static self-contained HTML contact sheet
+    #[arg(long, value_name = "FILE")]
+    viewer_html: Option<PathBuf>,
+
+    /// Opt-in: write <stem>.xmp selection decision sidecars next to candidates (never overwrites existing)
+    #[arg(long)]
+    write_selection_xmp: bool,
+
+    /// Opt-in (requires --write-selection-xmp): back up existing <stem>.xmp to <stem>.xmp.bak and overwrite
+    #[arg(long)]
+    overwrite_selection_xmp: bool,
+
+    /// Optional output path for writing the selection report as RFC 4180 CSV (never overwrites existing)
+    #[arg(long, value_name = "FILE")]
+    selection_csv: Option<PathBuf>,
+
+    /// Optional path to a UTF-8 favorites list (one filename/path per line) forcing matched rejects to Keep
+    #[arg(long, value_name = "FILE")]
+    favorites: Option<PathBuf>,
+
+    /// Sort order for the final report candidates (applied after favorites and burst grouping)
+    #[arg(long, value_enum, default_value_t = CliSortMode::None, value_name = "MODE")]
+    sort: CliSortMode,
+}
+
+#[derive(Debug, Default)]
+struct ExportStats {
+    exported: usize,
+    skipped_no_preview: usize,
+    skipped_existing: usize,
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    if cli.overwrite_selection_xmp && !cli.write_selection_xmp {
+        eprintln!("error: --overwrite-selection-xmp requires --write-selection-xmp");
+        return ExitCode::FAILURE;
+    }
+
+    let favorites_entries = if let Some(fav_path) = cli.favorites.as_deref() {
+        match load_favorites_file(fav_path) {
+            Ok(entries) => Some(entries),
+            Err(err) => {
+                eprintln!("error: {err}");
+                return ExitCode::FAILURE;
+            }
+        }
+    } else {
+        None
+    };
+
+    let criteria = SelectionCriteria {
+        min_bytes: cli.min_bytes,
+        max_bytes: cli.max_bytes,
+        recursive: cli.recursive,
+        min_rating: cli.min_rating,
+        required_label: cli.require_label,
+        required_subject: cli.require_subject,
+        ..SelectionCriteria::default()
+    };
+
+    let mut report = match scan_and_select(&cli.path, &criteria) {
+        Ok(report) => report,
+        Err(err) => {
+            eprintln!("error: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    if let Some(entries) = favorites_entries.as_deref() {
+        let _ = apply_favorites(&mut report, entries);
+    }
+    apply_sort(&mut report, cli.sort.into());
+
+    if cli.write_selection_xmp {
+        let xmp_summary = write_selection_sidecars(&report, cli.overwrite_selection_xmp);
+        for err_entry in &xmp_summary.error_details {
+            eprintln!(
+                "warning: failed to write selection XMP for {}: {}",
+                err_entry.path.display(),
+                err_entry.message
+            );
+        }
+        report.selection_xmp_write = Some(xmp_summary);
+    }
+
+    let export_stats = if let Some(output_dir) = cli.export_previews.as_deref() {
+        match export_previews(&report, output_dir) {
+            Ok(stats) => Some(stats),
+            Err(err) => {
+                eprintln!("error exporting previews: {err}");
+                return ExitCode::FAILURE;
+            }
+        }
+    } else {
+        None
+    };
+
+    if let Some(viewer_path) = cli.viewer_html.as_deref() {
+        let viewer_options = ViewerOptions {
+            include_preview_thumbnails: cli.export_previews.is_some(),
+        };
+        if let Err(err) = write_viewer_html(&report, viewer_path, &viewer_options) {
+            eprintln!("error writing viewer HTML: {err}");
+            return ExitCode::FAILURE;
+        }
+    }
+
+    let csv_written = if let Some(csv_path) = cli.selection_csv.as_deref() {
+        match write_selection_csv(&report, csv_path) {
+            Ok(rows) => Some((csv_path, rows)),
+            Err(err) => {
+                eprintln!("error writing selection CSV: {err}");
+                return ExitCode::FAILURE;
+            }
+        }
+    } else {
+        None
+    };
+
+    if cli.json {
+        match serde_json::to_string_pretty(&report) {
+            Ok(json) => println!("{json}"),
+            Err(err) => {
+                eprintln!("error serializing report: {err}");
+                return ExitCode::FAILURE;
+            }
+        }
+    } else {
+        print_human_report(&report);
+        if let Some(fav_stats) = report.favorites.as_ref() {
+            println!(
+                "Favorites: entries: {} | matched: {} | unmatched: {}",
+                fav_stats.favorites_entries,
+                fav_stats.favorites_matched,
+                fav_stats.favorites_unmatched
+            );
+        }
+        if let Some(xmp_stats) = report.selection_xmp_write.as_ref() {
+            println!(
+                "Selection XMP sidecars: written: {} | overwritten: {} | skipped-existing: {} | skipped-backup-exists: {} | errors: {}",
+                xmp_stats.written,
+                xmp_stats.overwritten,
+                xmp_stats.skipped_existing,
+                xmp_stats.skipped_backup_exists,
+                xmp_stats.errors
+            );
+        }
+        if let Some(stats) = export_stats {
+            println!(
+                "Previews exported: {} | Skipped (no preview): {} | Skipped (already exists): {}",
+                stats.exported, stats.skipped_no_preview, stats.skipped_existing
+            );
+        }
+        if let Some(viewer_path) = cli.viewer_html.as_deref() {
+            println!("Viewer HTML written: {}", viewer_path.display());
+        }
+        if let Some((csv_path, rows)) = csv_written {
+            println!(
+                "Selection CSV written: {} ({rows} rows)",
+                csv_path.display()
+            );
+        }
+    }
+
+    ExitCode::SUCCESS
+}
+
+fn write_viewer_html(
+    report: &SelectionReport,
+    output_path: &Path,
+    options: &ViewerOptions,
+) -> std::io::Result<()> {
+    if let Some(parent) = output_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
+    }
+    let html = render_selection_html_with_options(report, options);
+    fs::write(output_path, html)
+}
+
+/// Writes extracted embedded JPEG previews to `output_dir` using `<stem>_preview.jpg`.
+///
+/// Creates `output_dir` if missing. Uses `create_new(true)` so existing files are never
+/// overwritten (recorded as `skipped_existing`). Source RAW and sidecar files are only
+/// opened read-only.
+fn export_previews(report: &SelectionReport, output_dir: &Path) -> std::io::Result<ExportStats> {
+    fs::create_dir_all(output_dir)?;
+    let mut stats = ExportStats::default();
+
+    for item in &report.items {
+        if item.candidate.embedded_preview.is_none() {
+            stats.skipped_no_preview += 1;
+            continue;
+        }
+
+        let Some(dest_path) = plan_preview_export_path(&item.candidate.path, output_dir) else {
+            stats.skipped_no_preview += 1;
+            continue;
+        };
+
+        let raw_meta = extract_raw_metadata_from_file(&item.candidate.path)?;
+        let Some(preview) = raw_meta.jpeg_preview else {
+            stats.skipped_no_preview += 1;
+            continue;
+        };
+
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&dest_path)
+        {
+            Ok(mut file) => {
+                file.write_all(&preview.bytes)?;
+                stats.exported += 1;
+            }
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => {
+                stats.skipped_existing += 1;
+            }
+            Err(err) => return Err(err),
+        }
+    }
+
+    Ok(stats)
+}
+
+fn print_human_report(report: &SelectionReport) {
+    println!(
+        "Scanned: {} | Kept: {} | Rejected: {} | Duplicate groups: {} | Burst groups: {}",
+        report.total_scanned,
+        report.kept,
+        report.rejected,
+        report.duplicate_group_count,
+        report.burst_group_count
+    );
+
+    for item in &report.items {
+        let path_display = item.candidate.path.display();
+        let mut extras = Vec::new();
+        if item.candidate.favorite {
+            if item.overridden_rejection_reasons.is_empty() {
+                extras.push(String::from("favorite"));
+            } else {
+                extras.push(String::from("favorite override"));
+            }
+        }
+        if let Some(preview) = item.candidate.embedded_preview {
+            extras.push(format!("preview: {} bytes", preview.byte_len));
+        }
+        if let Some(focus) = item.candidate.focus_score {
+            extras.push(format!(
+                "preview_focus: {:.2} ({}x{})",
+                focus.score, focus.width, focus.height
+            ));
+        }
+        if let Some(dt) = item.candidate.exif_datetime_original.as_deref() {
+            extras.push(format!("exif_dt: {dt}"));
+        }
+        if let Some(regions) = item.candidate.face_regions.as_ref() {
+            extras.push(format!("faces: {}", regions.len()));
+        }
+        if let Some(scores) = item.candidate.face_focus_scores.as_ref() {
+            let formatted: Vec<String> = scores.iter().map(|s| format!("{:.2}", s.score)).collect();
+            extras.push(format!("face_focus: [{}]", formatted.join(", ")));
+        }
+        if let Some(xmp) = item.candidate.embedded_xmp.as_deref() {
+            extras.push(format!("xmp: {} bytes", xmp.len()));
+        }
+        if let Some(sidecar) = item.candidate.sidecar_xmp.as_deref() {
+            extras.push(format!("sidecar_xmp: {} bytes", sidecar.len()));
+        }
+        if let Some(summary) = item.candidate.effective_xmp_summary() {
+            if let Some(rating) = summary.rating {
+                extras.push(format!("rating: {rating}"));
+            }
+            if let Some(label) = summary.label.as_deref() {
+                extras.push(format!("label: {label}"));
+            }
+            if let Some(title) = summary.title.as_deref() {
+                extras.push(format!("title: {title}"));
+            }
+            if !summary.subjects.is_empty() {
+                extras.push(format!("subjects: {}", summary.subjects.len()));
+            }
+        }
+        let extra_suffix = if extras.is_empty() {
+            String::new()
+        } else {
+            format!(" [{}]", extras.join(", "))
+        };
+
+        match &item.decision {
+            SelectionDecision::Keep => {
+                println!(
+                    "  [KEEP]   {} ({} bytes){}",
+                    path_display, item.candidate.byte_size, extra_suffix
+                );
+            }
+            SelectionDecision::Reject(reasons) => {
+                let reason_text: Vec<String> = reasons.iter().map(ToString::to_string).collect();
+                println!(
+                    "  [REJECT] {} ({} bytes){} -> {}",
+                    path_display,
+                    item.candidate.byte_size,
+                    extra_suffix,
+                    reason_text.join(", ")
+                );
+            }
+        }
+    }
+
+    if !report.duplicate_groups.is_empty() {
+        println!(
+            "Duplicate preview groups ({}):",
+            report.duplicate_group_count
+        );
+        for (idx, group) in report.duplicate_groups.iter().enumerate() {
+            println!(
+                "  Group {}: hash={:#018x}, preview_len={} bytes ({} files)",
+                idx + 1,
+                group.preview_hash,
+                group.preview_len,
+                group.paths.len()
+            );
+            for path in &group.paths {
+                println!("    - {}", path.display());
+            }
+        }
+    }
+
+    if !report.burst_groups.is_empty() {
+        println!("Burst sequence groups ({}):", report.burst_group_count);
+        for (idx, group) in report.burst_groups.iter().enumerate() {
+            let nums: Vec<String> = group.numbers.iter().map(ToString::to_string).collect();
+            println!(
+                "  Burst {}: dir={}, prefix=\"{}\", numbers=[{}] ({} files)",
+                idx + 1,
+                group.directory.display(),
+                group.prefix,
+                nums.join(", "),
+                group.paths.len()
+            );
+            for path in &group.paths {
+                println!("    - {}", path.display());
+            }
+        }
+    }
+}

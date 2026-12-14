@@ -1,0 +1,64 @@
+pub mod csv_export;
+pub mod eyes;
+pub mod focus;
+pub mod model;
+pub mod raw_meta;
+pub mod scanner;
+pub mod selector;
+pub mod viewer;
+
+use std::path::Path;
+
+pub use csv_export::{
+    escape_csv_field, render_selection_csv, write_selection_csv, CsvExportError,
+    SELECTION_CSV_HEADER,
+};
+
+#[cfg(feature = "ml-eyes")]
+pub use eyes::TractEyeAnalyzer;
+pub use eyes::{
+    analyze_with_fallback, compute_eye_aspect_ratio, expected_yunet_output_shapes,
+    preprocess_luma_to_yunet_nchw, sha256_hex, validate_eye_state_tag,
+    validate_yunet_output_shapes, verify_file_sha256_hex, verify_sha256_hex, EyeAnalysisReport,
+    EyeAnalyzer, EyeError, EyeLandmarkPoint, EyeObservation, EyeState, ManualEyeAnnotation,
+    DEFAULT_EYE_AR_OPEN_THRESHOLD, YUNET_2023MAR_BYTES, YUNET_2023MAR_COMMIT,
+    YUNET_2023MAR_FILENAME, YUNET_2023MAR_LICENSE, YUNET_2023MAR_SHA256, YUNET_2023MAR_URL,
+    YUNET_DEFAULT_INPUT_SIZE,
+};
+pub use focus::{
+    compute_grayscale_focus_score, compute_jpeg_preview_focus_score, compute_region_focus_score,
+    decode_jpeg_to_luma, FocusScore,
+};
+pub use model::{
+    normalize_extension, BurstGroup, DuplicateGroup, EmbeddedJpegPreviewInfo, EvaluatedPhoto,
+    FaceRegion, FavoritesSummary, PhotoCandidate, RejectionReason, SelectionCriteria,
+    SelectionDecision, SelectionReport, SelectionXmpWriteSummary, SidecarWriteErrorEntry,
+    XmpSummary, DEFAULT_ALLOWED_EXTENSIONS,
+};
+pub use raw_meta::{
+    build_selection_xmp_packet, build_xmp_packet, escape_xml, extract_embedded_jpeg_preview,
+    extract_embedded_xmp, extract_exif_datetime_original_from_jpeg,
+    extract_raw_metadata_from_bytes, extract_raw_metadata_from_file, extract_sidecar_xmp_for_raw,
+    find_sidecar_xmp_path, fnv1a_64, is_raw_extension, parse_mwg_face_regions, parse_xmp_summary,
+    plan_preview_export_path, preview_export_filename, write_selection_sidecars,
+    write_sidecar_xmp_atomic, write_sidecar_xmp_for_raw_atomic, EmbeddedJpegPreview, RawMetadata,
+    SidecarXmpMetadata, XmpWriteError, RAW_EXTENSIONS,
+};
+pub use scanner::{scan_directory, ScanError};
+pub use selector::{
+    apply_favorites, apply_sort, detect_burst_groups, detect_duplicate_groups, evaluate_candidate,
+    evaluate_candidates, load_favorites_file, parse_favorites, FavoritesError, SortMode,
+    BURST_TIMESTAMP_MAX_GAP_SECS,
+};
+pub use viewer::{
+    escape_html, render_selection_html, render_selection_html_with_options, ViewerOptions,
+};
+
+/// Scans `root` according to `criteria.recursive` and evaluates all discovered candidates.
+pub fn scan_and_select(
+    root: &Path,
+    criteria: &SelectionCriteria,
+) -> Result<SelectionReport, ScanError> {
+    let candidates = scan_directory(root, criteria.recursive)?;
+    Ok(evaluate_candidates(&candidates, criteria))
+}
