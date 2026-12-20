@@ -6,8 +6,8 @@ use std::process::ExitCode;
 use zorya_photo::{
     apply_favorites, apply_sort, extract_raw_metadata_from_file, load_favorites_file,
     plan_preview_export_path, render_selection_html_with_options, scan_and_select,
-    write_selection_csv, write_selection_sidecars, SelectionCriteria, SelectionDecision,
-    SelectionReport, SortMode, ViewerOptions,
+    write_picks_list, write_selection_csv, write_selection_sidecars, SelectionCriteria,
+    SelectionDecision, SelectionReport, SortMode, ViewerOptions,
 };
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
@@ -80,6 +80,7 @@ struct Cli {
     // PT-BR: Pontuação mínima inclusiva de foco (variância Laplaciana) exigida para manter o candidato.
     // EN-GB: Optional minimum inclusive focus score (Laplacian variance) required to keep a candidate.
     // AI-CTX: Uses allow_negative_numbers so negative inputs hit parse_min_focus_score with a clear error.
+    /// Optional minimum inclusive focus score (Laplacian variance, >= 0.0) required to keep a candidate
     #[arg(
         long,
         value_name = "SCORE",
@@ -103,6 +104,13 @@ struct Cli {
     /// Optional output path for writing the selection report as RFC 4180 CSV (never overwrites existing)
     #[arg(long, value_name = "FILE")]
     selection_csv: Option<PathBuf>,
+
+    // PT-BR: Caminho opcional de saída para gravar a lista de caminhos mantidos (um por linha, sem sobrescrever).
+    // EN-GB: Optional output path for writing the kept candidate paths list (one per line, never overwrites).
+    // AI-CTX: Non-destructive plain-text output compatible with --favorites input and shell pipelines.
+    /// Optional output path for writing kept photo paths, one per line (never overwrites existing)
+    #[arg(long, value_name = "FILE")]
+    picks_list: Option<PathBuf>,
 
     /// Optional path to a UTF-8 favorites list (one filename/path per line) forcing matched rejects to Keep
     #[arg(long, value_name = "FILE")]
@@ -140,6 +148,18 @@ fn main() -> ExitCode {
     if cli.overwrite_selection_xmp && !cli.write_selection_xmp {
         eprintln!("error: --overwrite-selection-xmp requires --write-selection-xmp");
         return ExitCode::FAILURE;
+    }
+    // PT-BR: Falha rápido se os limites de tamanho de arquivo forem contraditórios.
+    // EN-GB: Fail fast if file size bounds are contradictory.
+    // AI-CTX: Prevents silent rejection of all candidates when --min-bytes exceeds --max-bytes.
+    if let Some(max_bytes) = cli.max_bytes {
+        if cli.min_bytes > max_bytes {
+            eprintln!(
+                "error: --min-bytes ({}) cannot be greater than --max-bytes ({})",
+                cli.min_bytes, max_bytes
+            );
+            return ExitCode::FAILURE;
+        }
     }
 
     let favorites_entries = if let Some(fav_path) = cli.favorites.as_deref() {
@@ -224,6 +244,18 @@ fn main() -> ExitCode {
         None
     };
 
+    let picks_written = if let Some(picks_path) = cli.picks_list.as_deref() {
+        match write_picks_list(&report, picks_path) {
+            Ok(count) => Some((picks_path, count)),
+            Err(err) => {
+                eprintln!("error writing picks list: {err}");
+                return ExitCode::FAILURE;
+            }
+        }
+    } else {
+        None
+    };
+
     if cli.json {
         match serde_json::to_string_pretty(&report) {
             Ok(json) => println!("{json}"),
@@ -265,6 +297,12 @@ fn main() -> ExitCode {
             println!(
                 "Selection CSV written: {} ({rows} rows)",
                 csv_path.display()
+            );
+        }
+        if let Some((picks_path, count)) = picks_written {
+            println!(
+                "Picks list written: {} ({count} picks)",
+                picks_path.display()
             );
         }
     }
