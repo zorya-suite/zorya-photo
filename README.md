@@ -128,6 +128,16 @@ Opt-in, non-destructive batch export for `Keep` candidates in final sorted repor
 | `--lab-dry-run` | `false` | Plan destinations and counts without creating `<DIR>` or writing files. |
 | `--lab-manifest <FILE>` | *(none)* | Atomically write `LabBatchReport` JSON manifest with FNV-1a checksums (never overwrites). |
 
+## v0.2 Delivery & Client-Selection Gallery Bridge (Increment 1)
+
+Opt-in, local-only bridge exporting EXIF/GPS-stripped JPEG copies, a deterministic `selections.json` (`zorya.selections.v1`), and a self-contained static `index.html` client-selection gallery without any deployment. See [`docs/SPEC_v0.2_DELIVERY.md`](docs/SPEC_v0.2_DELIVERY.md).
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--delivery-dir <DIR>` | *(none)* | Export stripped `photos/*.jpg`, `selections.json`, and local static `index.html` into `<DIR>` (never overwrites). |
+| `--delivery-title <TITLE>` | `Client Selection Gallery` | Title shown in the generated static gallery (requires `--delivery-dir`). |
+| `--delivery-dry-run` | `false` | Plan destinations and counts without creating `<DIR>` or writing files (requires `--delivery-dir`). |
+
 ## License
 
 Dual-licensed under `MIT OR Apache-2.0`. See [`LICENSE-MIT`](LICENSE-MIT) and [`LICENSE-APACHE`](LICENSE-APACHE).

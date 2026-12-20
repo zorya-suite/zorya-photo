@@ -860,3 +860,241 @@ fn cli_lab_batch_export_preview_jpeg_and_safety_guards() {
     assert!(!overwrite_out.status.success());
     assert_eq!(fs::read(&existing_manifest).unwrap(), sentinel);
 }
+
+fn delivery_snapshot_dir_bytes(dir: &std::path::Path) -> Vec<(String, Vec<u8>)> {
+    let mut entries: Vec<(String, Vec<u8>)> = fs::read_dir(dir)
+        .expect("read_dir")
+        .filter_map(Result::ok)
+        .filter_map(|e| {
+            let path = e.path();
+            if path.is_file() {
+                let name = path.file_name()?.to_str()?.to_string();
+                let bytes = fs::read(&path).ok()?;
+                Some((name, bytes))
+            } else {
+                None
+            }
+        })
+        .collect();
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    entries
+}
+
+fn synthetic_jpeg_with_exif_and_gps() -> Vec<u8> {
+    let base = synthetic_8x8_jpeg(true);
+    let mut tiff = Vec::new();
+    tiff.extend_from_slice(b"II");
+    tiff.extend_from_slice(&42u16.to_le_bytes());
+    tiff.extend_from_slice(&8u32.to_le_bytes());
+    tiff.extend_from_slice(&2u16.to_le_bytes());
+
+    let exif_ifd_offset = 8u32 + 2 + 24 + 4;
+    tiff.extend_from_slice(&0x8769u16.to_le_bytes());
+    tiff.extend_from_slice(&4u16.to_le_bytes());
+    tiff.extend_from_slice(&1u32.to_le_bytes());
+    tiff.extend_from_slice(&exif_ifd_offset.to_le_bytes());
+
+    let gps_offset = exif_ifd_offset + 2 + 12 + 4 + 20;
+    tiff.extend_from_slice(&0x8825u16.to_le_bytes());
+    tiff.extend_from_slice(&4u16.to_le_bytes());
+    tiff.extend_from_slice(&1u32.to_le_bytes());
+    tiff.extend_from_slice(&gps_offset.to_le_bytes());
+    tiff.extend_from_slice(&0u32.to_le_bytes());
+
+    let dt_offset = exif_ifd_offset + 2 + 12 + 4;
+    tiff.extend_from_slice(&1u16.to_le_bytes());
+    tiff.extend_from_slice(&0x9003u16.to_le_bytes());
+    tiff.extend_from_slice(&2u16.to_le_bytes());
+    tiff.extend_from_slice(&20u32.to_le_bytes());
+    tiff.extend_from_slice(&dt_offset.to_le_bytes());
+    tiff.extend_from_slice(&0u32.to_le_bytes());
+
+    let mut dt = b"2026:12:20 12:34:56\0".to_vec();
+    dt.resize(20, 0);
+    tiff.extend_from_slice(&dt);
+    tiff.extend_from_slice(b"GPS_SYNTH_CLI_TEST");
+
+    let mut exif_payload = b"Exif\0\0".to_vec();
+    exif_payload.extend_from_slice(&tiff);
+
+    let mut out = vec![0xFF, 0xD8];
+    let push_seg = |buf: &mut Vec<u8>, marker: u8, payload: &[u8]| {
+        let len = (payload.len() + 2) as u16;
+        buf.push(0xFF);
+        buf.push(marker);
+        buf.extend_from_slice(&len.to_be_bytes());
+        buf.extend_from_slice(payload);
+    };
+    push_seg(&mut out, 0xE1, &exif_payload);
+    push_seg(
+        &mut out,
+        0xE1,
+        b"http://ns.adobe.com/xap/1.0/\0<x:xmpmeta>CLI_XMP</x:xmpmeta>",
+    );
+    push_seg(&mut out, 0xFE, b"CLI_COMMENT");
+    out.extend_from_slice(&base[2..]);
+    out
+}
+
+// PT-BR: Teste de aceitação ponta a ponta da ponte de entrega/galeria local com fixtures sintéticas.
+// EN-GB: End-to-end acceptance test for the local delivery/gallery bridge using synthetic fixtures.
+// AI-CTX: Verifies dry-run, EXIF/GPS stripping, determinism across runs, and untouched originals.
+#[test]
+fn cli_delivery_gallery_bridge_end_to_end_deterministic_and_exif_stripped() {
+    let dir = TempTestDir::new("delivery_e2e");
+    let src_dir = dir.path().join("src");
+    let out_dry = dir.path().join("dry");
+    let out_1 = dir.path().join("out_1");
+    let out_2 = dir.path().join("out_2");
+    fs::create_dir_all(&src_dir).expect("create src");
+
+    let jpeg_bytes = synthetic_jpeg_with_exif_and_gps();
+    let mut raw_bytes = b"SYNTH_CR3_HDR".to_vec();
+    raw_bytes.extend_from_slice(&jpeg_bytes);
+    raw_bytes.extend_from_slice(b"SYNTH_CR3_END");
+
+    fs::write(src_dir.join("alpha.jpg"), &jpeg_bytes).expect("write alpha.jpg");
+    fs::write(src_dir.join("bravo.cr3"), &raw_bytes).expect("write bravo.cr3");
+    fs::write(src_dir.join("noprev.dng"), b"no-jpeg-payload").expect("write noprev.dng");
+    fs::write(src_dir.join("notes.txt"), b"ignore-me").expect("write notes.txt");
+
+    let before = delivery_snapshot_dir_bytes(&src_dir);
+
+    // 1. Dry-run creates no directory.
+    let dry_out = Command::new(cli_bin())
+        .arg(&src_dir)
+        .arg("--delivery-dir")
+        .arg(&out_dry)
+        .arg("--delivery-dry-run")
+        .output()
+        .expect("run delivery dry-run");
+    assert!(
+        dry_out.status.success(),
+        "dry-run failed: {}",
+        String::from_utf8_lossy(&dry_out.stderr)
+    );
+    assert!(!out_dry.exists(), "dry-run must not create delivery dir");
+    let dry_stdout = String::from_utf8_lossy(&dry_out.stdout);
+    assert!(
+        dry_stdout.contains("planned: 2 | skipped-existing: 0 | skipped-no-preview: 1"),
+        "unexpected dry-run summary: {dry_stdout}"
+    );
+
+    // 2. First real export.
+    let run_1 = Command::new(cli_bin())
+        .arg(&src_dir)
+        .arg("--delivery-dir")
+        .arg(&out_1)
+        .arg("--delivery-title")
+        .arg("Synthetic Proofing")
+        .output()
+        .expect("run delivery export 1");
+    assert!(
+        run_1.status.success(),
+        "delivery export 1 failed: {}",
+        String::from_utf8_lossy(&run_1.stderr)
+    );
+
+    let json_1 = fs::read_to_string(out_1.join("selections.json")).expect("read selections.json");
+    let html_1 = fs::read_to_string(out_1.join("index.html")).expect("read index.html");
+    let parsed: serde_json::Value = serde_json::from_str(&json_1).expect("parse selections.json");
+    assert_eq!(parsed["schema_version"], "zorya.selections.v1");
+    assert_eq!(parsed["gallery_title"], "Synthetic Proofing");
+    assert_eq!(parsed["exif_stripped"], true);
+    assert_eq!(parsed["total_items"], 2);
+    assert_eq!(parsed["selected_count"], 0);
+    assert!(!json_1.contains(&src_dir.to_string_lossy().to_string()));
+    assert!(!html_1.contains(&src_dir.to_string_lossy().to_string()));
+    assert!(html_1.contains("Synthetic Proofing"));
+    assert!(html_1.contains("zorya-selections-data"));
+    assert!(html_1.contains("Download selections.json"));
+    assert!(!html_1.contains("http://") && !html_1.contains("https://"));
+
+    for item in parsed["items"].as_array().expect("items array") {
+        let hash = item["fnv1a_64"].as_str().expect("fnv1a_64");
+        assert!(hash.starts_with("0x") && hash.len() == 18);
+        let rel = item["relative_path"].as_str().expect("relative_path");
+        let exported_bytes = fs::read(out_1.join(rel)).expect("read exported jpeg");
+        assert_eq!(
+            zorya_photo::extract_exif_datetime_original_from_jpeg(&exported_bytes),
+            None
+        );
+        let lossy = String::from_utf8_lossy(&exported_bytes);
+        assert!(!lossy.contains("GPS_SYNTH_CLI_TEST"));
+        assert!(!lossy.contains("CLI_XMP"));
+        assert!(!lossy.contains("CLI_COMMENT"));
+        assert!(zorya_photo::decode_jpeg_to_luma(&exported_bytes).is_some());
+    }
+
+    // 3. Second export to a fresh directory must be byte-for-byte identical.
+    let run_2 = Command::new(cli_bin())
+        .arg(&src_dir)
+        .arg("--delivery-dir")
+        .arg(&out_2)
+        .arg("--delivery-title")
+        .arg("Synthetic Proofing")
+        .output()
+        .expect("run delivery export 2");
+    assert!(run_2.status.success());
+    assert_eq!(
+        json_1,
+        fs::read_to_string(out_2.join("selections.json")).unwrap()
+    );
+    assert_eq!(
+        html_1,
+        fs::read_to_string(out_2.join("index.html")).unwrap()
+    );
+    assert_eq!(
+        fs::read(out_1.join("photos").join("alpha.jpg")).unwrap(),
+        fs::read(out_2.join("photos").join("alpha.jpg")).unwrap()
+    );
+    assert_eq!(
+        fs::read(out_1.join("photos").join("bravo.jpg")).unwrap(),
+        fs::read(out_2.join("photos").join("bravo.jpg")).unwrap()
+    );
+
+    // Source files remain untouched.
+    assert_eq!(delivery_snapshot_dir_bytes(&src_dir), before);
+}
+
+// PT-BR: Verifica os guardrails fail-fast e de não sobrescrita das flags --delivery-*.
+// EN-GB: Verifies fail-fast and no-overwrite safety guards for --delivery-* CLI flags.
+// AI-CTX: Ensures invalid flag combinations and existing selections.json exit non-zero.
+#[test]
+fn cli_delivery_gallery_safety_guards() {
+    let dir = TempTestDir::new("delivery_guards");
+    let src_dir = dir.path().join("src");
+    fs::create_dir_all(&src_dir).expect("create src");
+
+    let dry_no_dir = Command::new(cli_bin())
+        .arg(&src_dir)
+        .arg("--delivery-dry-run")
+        .output()
+        .expect("run --delivery-dry-run without dir");
+    assert!(!dry_no_dir.status.success());
+
+    let title_no_dir = Command::new(cli_bin())
+        .arg(&src_dir)
+        .arg("--delivery-title")
+        .arg("Title")
+        .output()
+        .expect("run --delivery-title without dir");
+    assert!(!title_no_dir.status.success());
+
+    let existing_dir = dir.path().join("existing_bundle");
+    fs::create_dir_all(&existing_dir).expect("create existing_bundle");
+    let sentinel = b"preserve-existing-selections-json";
+    fs::write(existing_dir.join("selections.json"), sentinel).expect("write sentinel");
+
+    let overwrite_out = Command::new(cli_bin())
+        .arg(&src_dir)
+        .arg("--delivery-dir")
+        .arg(&existing_dir)
+        .output()
+        .expect("run overwrite attempt");
+    assert!(!overwrite_out.status.success());
+    assert_eq!(
+        fs::read(existing_dir.join("selections.json")).unwrap(),
+        sentinel
+    );
+}
