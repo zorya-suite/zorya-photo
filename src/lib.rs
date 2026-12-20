@@ -5,6 +5,7 @@ pub mod eyes;
 pub mod focus;
 pub mod lab_export;
 pub mod layer2_face_pose;
+pub mod lightroom_ai;
 pub mod model;
 pub mod picks_export;
 pub mod raw_meta;
@@ -39,18 +40,31 @@ pub use lab_export::{
     plan_lab_export_filename, run_lab_batch_export, validate_lab_prefix, write_lab_manifest,
     LabBatchItem, LabBatchReport, LabExportError, LabExportMode, LabExportOptions, LabExportStatus,
 };
-#[cfg(feature = "layer2-ort")]
-pub use layer2_face_pose::OrtLayer2SessionGuard;
 pub use layer2_face_pose::{
-    compute_eyelid_openness, compute_median, compute_pose_shift_between_frames,
+    built_in_synthetic_calibration_burst, compute_eyelid_openness, compute_median,
+    compute_pose_shift_between_frames, crop_and_resize_rgb_roi, decode_yunet_top_face_box,
+    discover_local_ort_library, discover_local_ort_library_with_env,
     evaluate_layer2_burst_landmarks, inspect_layer2_status, is_layer2_ort_compiled,
-    render_layer2_report_text, verify_model_artifact, EyelidOpennessMetrics, FaceLandmark3D,
-    FaceMesh468, Layer2AnalysisConfig, Layer2BurstReport, Layer2Error, Layer2FrameDecision,
-    Layer2FrameInput, Layer2FrameReport, Layer2RejectionReason, Layer2RuntimeStatus,
-    Layer2StatusSummary, ModelArtifactStatus, ModelProvenance, ModelRole, ModelStatusEntry,
-    RejectedModelPolicy, DEFAULT_MAX_NEIGHBOR_POSE_SHIFT, DEFAULT_MAX_RELATIVE_EAR_DROP,
-    FACE_MESH_LANDMARK_COUNT, LEFT_EYE_EAR_INDICES, MEDIAPIPE_FACE_MESH_468_PROVENANCE,
-    POSE_ANCHOR_INDICES, REJECTED_MODELS, RIGHT_EYE_EAR_INDICES, YUNET_PROVENANCE,
+    is_valid_sha256_hex, load_layer2_calibration_fixture, parse_face_mesh_468_output,
+    render_layer2_report_text, verify_model_artifact, verify_model_artifact_with_override,
+    write_layer2_report_json, EyelidOpennessMetrics, FaceLandmark3D, FaceMesh468,
+    Layer2AnalysisConfig, Layer2BurstReport, Layer2CalibrationFixture,
+    Layer2CalibrationFrameFixture, Layer2Error, Layer2FrameDecision, Layer2FrameInput,
+    Layer2FrameReport, Layer2RejectionReason, Layer2RuntimeStatus, Layer2StatusSummary,
+    ModelArtifactStatus, ModelProvenance, ModelRole, ModelStatusEntry, OrtLibraryDiscovery,
+    OrtLibrarySource, OrtLibraryStatus, RejectedModelPolicy, SourceArtifactProvenance,
+    DEFAULT_MAX_NEIGHBOR_POSE_SHIFT, DEFAULT_MAX_RELATIVE_EAR_DROP, FACE_MESH_LANDMARK_COUNT,
+    LEFT_EYE_EAR_INDICES, MEDIAPIPE_FACE_MESH_468_PROVENANCE,
+    MEDIAPIPE_FACE_MESH_468_TFLITE_SOURCE, POSE_ANCHOR_INDICES, REJECTED_MODELS,
+    RIGHT_EYE_EAR_INDICES, YUNET_PROVENANCE,
+};
+#[cfg(feature = "layer2-ort")]
+pub use layer2_face_pose::{run_layer2_ort_pipeline, OrtLayer2SessionGuard};
+pub use lightroom_ai::{
+    build_lightroom_crs_xmp_packet, compute_photometric_stats, propose_develop_settings,
+    render_lightroom_ai_report_text, run_lightroom_ai, write_lightroom_ai_report_json,
+    LightroomAiConfig, LightroomAiError, LightroomAiItem, LightroomAiItemStatus, LightroomAiReport,
+    LightroomDevelopSettings, PhotometricStats, LIGHTROOM_AI_VERSION,
 };
 pub use picks_export::{render_picks_list, write_picks_list, PicksExportError};
 

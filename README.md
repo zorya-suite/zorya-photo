@@ -138,6 +138,20 @@ Opt-in, local-only bridge exporting EXIF/GPS-stripped JPEG copies, a determinist
 | `--delivery-title <TITLE>` | `Client Selection Gallery` | Title shown in the generated static gallery (requires `--delivery-dir`). |
 | `--delivery-dry-run` | `false` | Plan destinations and counts without creating `<DIR>` or writing files (requires `--delivery-dir`). |
 
+## Zorya Lightroom AI (Non-Destructive `crs:*` Proposals)
+
+Opt-in, deterministic photometric develop-settings proposal engine (`src/lightroom_ai.rs`). See [`docs/SPEC_LIGHTROOM_AI.md`](docs/SPEC_LIGHTROOM_AI.md).
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--lightroom-ai` | `false` | Propose conservative `crs:*` develop settings from RGB previews (dry-run by default). |
+| `--lightroom-ai-write-xmp-dir <DIR>` | *(none)* | Write `crs:*` XMP sidecars atomically into `<DIR>` without overwriting existing files. |
+| `--lightroom-ai-report-json <FILE>` | *(none)* | Write `LightroomAiReport` JSON atomically without overwriting existing files. |
+
+## Layer 2 (`layer2-ort` Feature Gate, Disabled by Default)
+
+Build with `--features layer2-ort` to expose the gated dry-run simulation flags (`--layer2-simulate`, `--layer2-synthetic-calibration`, `--layer2-calibration-fixture <FILE>`, `--layer2-ort-dylib <PATH>`, `--layer2-yunet-model <PATH>`, `--layer2-face-mesh-model <PATH>`, `--layer2-face-mesh-sha256 <HEX>`, `--layer2-report-json <FILE>`). See [`docs/SPEC_LAYER2_FACE_POSE.md`](docs/SPEC_LAYER2_FACE_POSE.md) for Face Mesh 468 `.tflite` provenance, local `libonnxruntime` discovery, and live-inference blockers.
+
 ## License
 
 Dual-licensed under `MIT OR Apache-2.0`. See [`LICENSE-MIT`](LICENSE-MIT) and [`LICENSE-APACHE`](LICENSE-APACHE).
