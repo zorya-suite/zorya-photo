@@ -5,10 +5,11 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use zorya_photo::{
     apply_favorites, apply_sort, extract_raw_metadata_from_file, load_favorites_file,
-    plan_preview_export_path, render_selection_html_with_options, run_lab_batch_export,
-    scan_and_select, validate_lab_prefix, write_lab_manifest, write_picks_list,
-    write_selection_csv, write_selection_sidecars, LabExportMode, LabExportOptions,
-    SelectionCriteria, SelectionDecision, SelectionReport, SortMode, ViewerOptions,
+    plan_preview_export_path, render_selection_html_with_options, run_delivery_export,
+    run_lab_batch_export, scan_and_select, validate_lab_prefix, write_lab_manifest,
+    write_picks_list, write_selection_csv, write_selection_sidecars, DeliveryOptions,
+    LabExportMode, LabExportOptions, SelectionCriteria, SelectionDecision, SelectionReport,
+    SortMode, ViewerOptions, DEFAULT_GALLERY_TITLE,
 };
 
 // PT-BR: Enum de CLI para selecionar o modo de exportação em lote do v0.2 Lab.
@@ -163,6 +164,21 @@ struct Cli {
     /// Opt-in (v0.2 Lab): write LabBatchReport JSON manifest atomically without overwriting (requires --lab-export-dir)
     #[arg(long, value_name = "FILE")]
     lab_manifest: Option<PathBuf>,
+
+    // PT-BR: Flags opcionais da ponte de entrega/galeria local (EXIF/GPS removido, selections.json determinístico).
+    // EN-GB: Opt-in flags for the local delivery/gallery bridge (EXIF/GPS stripped, deterministic selections.json).
+    // AI-CTX: Strictly local static output with zero deployment or network calls; never overwrites existing files.
+    /// Opt-in (v0.2 Delivery): directory for local static client-selection gallery and EXIF/GPS-stripped copies
+    #[arg(long, value_name = "DIR")]
+    delivery_dir: Option<PathBuf>,
+
+    /// Opt-in (v0.2 Delivery): title shown in the generated static client-selection gallery (requires --delivery-dir)
+    #[arg(long, value_name = "TITLE")]
+    delivery_title: Option<String>,
+
+    /// Opt-in (v0.2 Delivery): plan delivery gallery export without creating output dir or writing files (requires --delivery-dir)
+    #[arg(long)]
+    delivery_dry_run: bool,
 }
 
 // PT-BR: Valida que `--min-focus-score` seja um número finito maior ou igual a 0.0.
@@ -225,6 +241,19 @@ fn main() -> ExitCode {
     if let Some(prefix) = cli.lab_prefix.as_deref() {
         if let Err(err) = validate_lab_prefix(prefix) {
             eprintln!("error: {err}");
+            return ExitCode::FAILURE;
+        }
+    }
+    // PT-BR: Valida flags da ponte de entrega antes de varrer o diretório de entrada.
+    // EN-GB: Validate delivery bridge flags before scanning the input directory.
+    // AI-CTX: Fails fast if --delivery-dry-run or --delivery-title is passed without --delivery-dir.
+    if cli.delivery_dir.is_none() {
+        if cli.delivery_dry_run {
+            eprintln!("error: --delivery-dry-run requires --delivery-dir");
+            return ExitCode::FAILURE;
+        }
+        if cli.delivery_title.is_some() {
+            eprintln!("error: --delivery-title requires --delivery-dir");
             return ExitCode::FAILURE;
         }
     }
@@ -356,6 +385,29 @@ fn main() -> ExitCode {
         None
     };
 
+    // PT-BR: Executa a ponte local de entrega/galeria (cópias sem EXIF/GPS, selections.json e index.html).
+    // EN-GB: Runs the local delivery/gallery bridge (EXIF/GPS-stripped copies, selections.json, and index.html).
+    // AI-CTX: Keeps SelectionReport JSON output unchanged when --json is passed.
+    let delivery_result = if let Some(delivery_dir) = cli.delivery_dir.as_deref() {
+        let options = DeliveryOptions {
+            output_dir: delivery_dir.to_path_buf(),
+            gallery_title: cli
+                .delivery_title
+                .clone()
+                .unwrap_or_else(|| String::from(DEFAULT_GALLERY_TITLE)),
+            dry_run: cli.delivery_dry_run,
+        };
+        match run_delivery_export(&report, &options) {
+            Ok(delivery_report) => Some(delivery_report),
+            Err(err) => {
+                eprintln!("error running delivery gallery export: {err}");
+                return ExitCode::FAILURE;
+            }
+        }
+    } else {
+        None
+    };
+
     if cli.json {
         match serde_json::to_string_pretty(&report) {
             Ok(json) => println!("{json}"),
@@ -423,6 +475,29 @@ fn main() -> ExitCode {
                     "Lab manifest written: {} ({count} items)",
                     manifest_path.display()
                 );
+            }
+        }
+        if let Some(delivery_report) = delivery_result {
+            let dry_run_tag = if delivery_report.dry_run {
+                "dry-run"
+            } else {
+                "local-static"
+            };
+            println!(
+                "Delivery gallery ({dry_run_tag}): kept: {} | exported: {} | planned: {} | skipped-existing: {} | skipped-no-preview: {} | errors: {} | stripped-segments: {}",
+                delivery_report.total_kept,
+                delivery_report.exported,
+                delivery_report.planned,
+                delivery_report.skipped_existing,
+                delivery_report.skipped_no_preview,
+                delivery_report.errors,
+                delivery_report.total_metadata_segments_removed
+            );
+            if let Some(selections_path) = delivery_report.selections_json_path.as_ref() {
+                println!("Selections JSON written: {}", selections_path.display());
+            }
+            if let Some(gallery_path) = delivery_report.gallery_html_path.as_ref() {
+                println!("Client gallery written: {}", gallery_path.display());
             }
         }
     }

@@ -1,4 +1,5 @@
 pub mod csv_export;
+pub mod delivery;
 pub mod eyes;
 pub mod focus;
 pub mod lab_export;
@@ -14,6 +15,12 @@ use std::path::Path;
 pub use csv_export::{
     escape_csv_field, render_selection_csv, write_selection_csv, CsvExportError,
     SELECTION_CSV_HEADER,
+};
+pub use delivery::{
+    render_client_gallery_html, render_selections_json, run_delivery_export, strip_jpeg_metadata,
+    DeliveryError, DeliveryExportItem, DeliveryItemStatus, DeliveryOptions, DeliveryReport,
+    DeliverySelectionItem, MetadataStripError, SelectionsManifest, StrippedJpeg,
+    DEFAULT_GALLERY_TITLE, SELECTIONS_SCHEMA_VERSION,
 };
 pub use lab_export::{
     plan_lab_export_filename, run_lab_batch_export, validate_lab_prefix, write_lab_manifest,
