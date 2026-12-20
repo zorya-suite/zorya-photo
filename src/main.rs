@@ -5,11 +5,14 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use zorya_photo::{
     apply_favorites, apply_sort, extract_raw_metadata_from_file, load_favorites_file,
-    plan_preview_export_path, render_selection_html_with_options, run_delivery_export,
-    run_lab_batch_export, scan_and_select, validate_lab_prefix, write_lab_manifest,
-    write_picks_list, write_selection_csv, write_selection_sidecars, DeliveryOptions,
-    LabExportMode, LabExportOptions, SelectionCriteria, SelectionDecision, SelectionReport,
-    SortMode, ViewerOptions, DEFAULT_GALLERY_TITLE,
+    plan_preview_export_path, render_layer1_report_text, render_selection_html_with_options,
+    run_delivery_export, run_lab_batch_export, run_layer1_burst_cull, scan_and_select,
+    validate_lab_prefix, write_lab_manifest, write_layer1_report_json, write_picks_list,
+    write_selection_csv, write_selection_sidecars, DeliveryOptions, LabExportMode,
+    LabExportOptions, Layer1BurstConfig, SelectionCriteria, SelectionDecision, SelectionReport,
+    SortMode, ViewerOptions, DEFAULT_BURST_MAX_GAP_MS, DEFAULT_GALLERY_TITLE,
+    DEFAULT_MAX_DHASH_DISTANCE, DEFAULT_MAX_PHASH_DISTANCE, DEFAULT_MIN_EDGE_SIMILARITY,
+    DEFAULT_MIN_HISTOGRAM_SIMILARITY,
 };
 
 // PT-BR: Enum de CLI para selecionar o modo de exportação em lote do v0.2 Lab.
@@ -179,6 +182,45 @@ struct Cli {
     /// Opt-in (v0.2 Delivery): plan delivery gallery export without creating output dir or writing files (requires --delivery-dir)
     #[arg(long)]
     delivery_dry_run: bool,
+
+    // PT-BR: Flags opcionais da Camada 1 (sem ML) para agrupamento de rajadas e quase-duplicatas.
+    // EN-GB: Opt-in Layer 1 (no-ML) flags for burst grouping and near-duplicate culling.
+    // AI-CTX: Dry-run simulation is the default; --layer1-execute-copy is required to copy kept frames.
+    /// Opt-in (Layer 1, no-ML): run burst clustering, near-duplicate grouping and best-pick selection
+    #[arg(long)]
+    layer1_burst_cull: bool,
+
+    /// Configurable burst timestamp gap threshold in milliseconds (default: 2000)
+    #[arg(long, default_value_t = DEFAULT_BURST_MAX_GAP_MS, value_name = "MS")]
+    burst_max_gap_ms: u64,
+
+    /// Maximum Hamming distance (0..=64) for 64-bit dHash neighbor similarity
+    #[arg(long, default_value_t = DEFAULT_MAX_DHASH_DISTANCE, value_name = "BITS")]
+    max_dhash_distance: u32,
+
+    /// Maximum Hamming distance (0..=64) for 64-bit pHash neighbor similarity
+    #[arg(long, default_value_t = DEFAULT_MAX_PHASH_DISTANCE, value_name = "BITS")]
+    max_phash_distance: u32,
+
+    /// Minimum luminance histogram intersection similarity (0.0..=1.0)
+    #[arg(long, default_value_t = DEFAULT_MIN_HISTOGRAM_SIMILARITY, value_name = "VAL")]
+    min_histogram_similarity: f64,
+
+    /// Minimum edge-map cosine similarity (0.0..=1.0)
+    #[arg(long, default_value_t = DEFAULT_MIN_EDGE_SIMILARITY, value_name = "VAL")]
+    min_edge_similarity: f64,
+
+    /// Optional destination directory for kept best-pick copies (dry-run simulated unless --layer1-execute-copy)
+    #[arg(long, value_name = "DIR")]
+    layer1_copy_dir: Option<PathBuf>,
+
+    /// Opt-in: execute non-destructive copies of kept frames into --layer1-copy-dir (default is dry-run simulation)
+    #[arg(long)]
+    layer1_execute_copy: bool,
+
+    /// Optional output path for writing the Layer 1 explainable JSON report (never overwrites existing)
+    #[arg(long, value_name = "FILE")]
+    layer1_report_json: Option<PathBuf>,
 }
 
 // PT-BR: Valida que `--min-focus-score` seja um número finito maior ou igual a 0.0.
@@ -254,6 +296,43 @@ fn main() -> ExitCode {
         }
         if cli.delivery_title.is_some() {
             eprintln!("error: --delivery-title requires --delivery-dir");
+            return ExitCode::FAILURE;
+        }
+    }
+    // PT-BR: Valida flags da Camada 1 (sem ML) antes de qualquer leitura ou varredura.
+    // EN-GB: Validate Layer 1 (no-ML) flags before any scanning or I/O.
+    // AI-CTX: Dry-run is always the default unless --layer1-execute-copy is explicitly supplied.
+    if !cli.layer1_burst_cull {
+        if cli.layer1_copy_dir.is_some() {
+            eprintln!("error: --layer1-copy-dir requires --layer1-burst-cull");
+            return ExitCode::FAILURE;
+        }
+        if cli.layer1_execute_copy {
+            eprintln!("error: --layer1-execute-copy requires --layer1-burst-cull");
+            return ExitCode::FAILURE;
+        }
+        if cli.layer1_report_json.is_some() {
+            eprintln!("error: --layer1-report-json requires --layer1-burst-cull");
+            return ExitCode::FAILURE;
+        }
+    }
+    if cli.layer1_execute_copy && cli.layer1_copy_dir.is_none() {
+        eprintln!("error: --layer1-execute-copy requires --layer1-copy-dir");
+        return ExitCode::FAILURE;
+    }
+    let layer1_config = Layer1BurstConfig {
+        burst_max_gap_ms: cli.burst_max_gap_ms,
+        max_dhash_distance: cli.max_dhash_distance,
+        max_phash_distance: cli.max_phash_distance,
+        min_histogram_similarity: cli.min_histogram_similarity,
+        min_edge_similarity: cli.min_edge_similarity,
+        dry_run: !cli.layer1_execute_copy,
+        copy_kept_dir: cli.layer1_copy_dir.clone(),
+        enable_ml_face_eye_pose: false,
+    };
+    if cli.layer1_burst_cull {
+        if let Err(err) = layer1_config.validate() {
+            eprintln!("error: {err}");
             return ExitCode::FAILURE;
         }
     }
@@ -408,6 +487,33 @@ fn main() -> ExitCode {
         None
     };
 
+    // PT-BR: Executa a Camada 1 (sem ML) de rajadas e quase-duplicatas quando habilitada.
+    // EN-GB: Runs Layer 1 (no-ML) burst and near-duplicate culling when opted in.
+    // AI-CTX: Keeps SelectionReport JSON output unchanged when --json is passed.
+    let layer1_result = if cli.layer1_burst_cull {
+        let candidates: Vec<_> = report
+            .items
+            .iter()
+            .map(|item| item.candidate.clone())
+            .collect();
+        let layer1_report = match run_layer1_burst_cull(&candidates, &layer1_config) {
+            Ok(r) => r,
+            Err(err) => {
+                eprintln!("error running layer1 burst cull: {err}");
+                return ExitCode::FAILURE;
+            }
+        };
+        if let Some(json_path) = cli.layer1_report_json.as_deref() {
+            if let Err(err) = write_layer1_report_json(&layer1_report, json_path) {
+                eprintln!("error writing layer1 report JSON: {err}");
+                return ExitCode::FAILURE;
+            }
+        }
+        Some(layer1_report)
+    } else {
+        None
+    };
+
     if cli.json {
         match serde_json::to_string_pretty(&report) {
             Ok(json) => println!("{json}"),
@@ -498,6 +604,12 @@ fn main() -> ExitCode {
             }
             if let Some(gallery_path) = delivery_report.gallery_html_path.as_ref() {
                 println!("Client gallery written: {}", gallery_path.display());
+            }
+        }
+        if let Some(layer1_report) = layer1_result {
+            print!("{}", render_layer1_report_text(&layer1_report));
+            if let Some(json_path) = cli.layer1_report_json.as_deref() {
+                println!("Layer 1 report JSON written: {}", json_path.display());
             }
         }
     }
