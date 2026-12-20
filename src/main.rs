@@ -77,6 +77,17 @@ struct Cli {
     #[arg(long, value_name = "SUBJECT")]
     require_subject: Option<String>,
 
+    // PT-BR: Pontuação mínima inclusiva de foco (variância Laplaciana) exigida para manter o candidato.
+    // EN-GB: Optional minimum inclusive focus score (Laplacian variance) required to keep a candidate.
+    // AI-CTX: Uses allow_negative_numbers so negative inputs hit parse_min_focus_score with a clear error.
+    #[arg(
+        long,
+        value_name = "SCORE",
+        allow_negative_numbers = true,
+        value_parser = parse_min_focus_score
+    )]
+    min_focus_score: Option<f64>,
+
     /// Optional output path for writing a static self-contained HTML contact sheet
     #[arg(long, value_name = "FILE")]
     viewer_html: Option<PathBuf>,
@@ -100,6 +111,21 @@ struct Cli {
     /// Sort order for the final report candidates (applied after favorites and burst grouping)
     #[arg(long, value_enum, default_value_t = CliSortMode::None, value_name = "MODE")]
     sort: CliSortMode,
+}
+
+// PT-BR: Valida que `--min-focus-score` seja um número finito maior ou igual a 0.0.
+// EN-GB: Validates that `--min-focus-score` is a finite number greater than or equal to 0.0.
+// AI-CTX: Shared clap value_parser preventing NaN, infinity, and negative thresholds at the CLI boundary.
+fn parse_min_focus_score(raw: &str) -> Result<f64, String> {
+    let value = raw.parse::<f64>().map_err(|_| {
+        format!("invalid minimum focus score '{raw}': expected a finite number >= 0.0")
+    })?;
+    if !value.is_finite() || value < 0.0 {
+        return Err(String::from(
+            "minimum focus score must be a finite number >= 0.0",
+        ));
+    }
+    Ok(value)
 }
 
 #[derive(Debug, Default)]
@@ -135,6 +161,7 @@ fn main() -> ExitCode {
         min_rating: cli.min_rating,
         required_label: cli.require_label,
         required_subject: cli.require_subject,
+        min_focus_score: cli.min_focus_score,
         ..SelectionCriteria::default()
     };
 

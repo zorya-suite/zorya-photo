@@ -143,7 +143,7 @@ impl PhotoCandidate {
 /// it is evaluated against [`PhotoCandidate::effective_xmp_summary`] (sidecar `.xmp` takes
 /// precedence over embedded XMP). Candidates lacking an effective summary fail only when
 /// at least one XMP filter is enabled.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SelectionCriteria {
     pub allowed_extensions: Vec<String>,
     pub min_bytes: u64,
@@ -159,6 +159,11 @@ pub struct SelectionCriteria {
     /// Required XMP subject/keyword matched trimmed and ASCII case-insensitively.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub required_subject: Option<String>,
+    // PT-BR: Pontuação mínima inclusiva de foco (variância Laplaciana) exigida para manter o candidato.
+    // EN-GB: Minimum inclusive focus score (Laplacian variance) required to keep a candidate.
+    // AI-CTX: Opt-in quality gate evaluated in selector::matches_min_focus_score; None preserves v0.1 default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_focus_score: Option<f64>,
 }
 
 impl Default for SelectionCriteria {
@@ -175,6 +180,7 @@ impl Default for SelectionCriteria {
             min_rating: None,
             required_label: None,
             required_subject: None,
+            min_focus_score: None,
         }
     }
 }
@@ -187,6 +193,10 @@ pub enum RejectionReason {
     BelowMinSize,
     AboveMaxSize,
     XmpFilterMismatch,
+    // PT-BR: Candidato abaixo da pontuação mínima de foco ou sem pontuação de foco calculada.
+    // EN-GB: Candidate below minimum focus score threshold or missing a computed focus score.
+    // AI-CTX: Emitted only when SelectionCriteria::min_focus_score is Some(_); overridable by favorites.
+    BelowMinFocusScore,
     UnreadableFile,
 }
 
@@ -200,6 +210,7 @@ impl RejectionReason {
             Self::BelowMinSize => "BelowMinSize",
             Self::AboveMaxSize => "AboveMaxSize",
             Self::XmpFilterMismatch => "XmpFilterMismatch",
+            Self::BelowMinFocusScore => "BelowMinFocusScore",
             Self::UnreadableFile => "UnreadableFile",
         }
     }
@@ -213,6 +224,7 @@ impl fmt::Display for RejectionReason {
             Self::BelowMinSize => write!(f, "below minimum byte size"),
             Self::AboveMaxSize => write!(f, "above maximum byte size"),
             Self::XmpFilterMismatch => write!(f, "does not match XMP filter criteria"),
+            Self::BelowMinFocusScore => write!(f, "below minimum focus score"),
             Self::UnreadableFile => write!(f, "unreadable or missing file"),
         }
     }
@@ -346,9 +358,25 @@ mod tests {
         assert_eq!(criteria.max_bytes, None);
         assert!(criteria.reject_empty);
         assert!(!criteria.recursive);
+        assert_eq!(criteria.min_rating, None);
+        assert_eq!(criteria.required_label, None);
+        assert_eq!(criteria.required_subject, None);
+        assert_eq!(criteria.min_focus_score, None);
         assert_eq!(
             criteria.allowed_extensions,
             vec!["jpg", "jpeg", "png", "cr3", "dng", "tif", "tiff"]
+        );
+    }
+
+    #[test]
+    fn below_min_focus_score_reason_code_and_display_are_stable() {
+        assert_eq!(
+            RejectionReason::BelowMinFocusScore.code(),
+            "BelowMinFocusScore"
+        );
+        assert_eq!(
+            RejectionReason::BelowMinFocusScore.to_string(),
+            "below minimum focus score"
         );
     }
 

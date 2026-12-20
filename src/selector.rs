@@ -43,6 +43,10 @@ pub fn evaluate_candidate(
         reasons.push(RejectionReason::XmpFilterMismatch);
     }
 
+    if !matches_min_focus_score(candidate, criteria) {
+        reasons.push(RejectionReason::BelowMinFocusScore);
+    }
+
     let decision = if reasons.is_empty() {
         SelectionDecision::Keep
     } else {
@@ -104,6 +108,23 @@ fn matches_xmp_filters(candidate: &PhotoCandidate, criteria: &SelectionCriteria)
     }
 
     true
+}
+
+// PT-BR: Avalia o limiar opcional de pontuação de foco (`min_focus_score`) de forma inclusiva.
+// EN-GB: Evaluates the optional focus score threshold (`min_focus_score`) inclusively.
+// AI-CTX: Returns true when threshold is None (preserving v0.1 default); non-finite thresholds fail closed.
+fn matches_min_focus_score(candidate: &PhotoCandidate, criteria: &SelectionCriteria) -> bool {
+    let Some(threshold) = criteria.min_focus_score else {
+        return true;
+    };
+
+    if !threshold.is_finite() {
+        return false;
+    }
+
+    candidate
+        .focus_score
+        .is_some_and(|focus| focus.score >= threshold)
 }
 
 /// Groups candidates sharing the same embedded JPEG preview hash AND byte length
@@ -538,7 +559,7 @@ fn strip_surrounding_quotes(s: &str) -> &str {
 /// - A candidate matches when any entry equals its `file_name` OR its full `path` string.
 /// - Matched candidates receive `candidate.favorite = true`.
 /// - Selection-rule rejects (`UnsupportedExtension`, `EmptyFile`, `BelowMinSize`, `AboveMaxSize`,
-///   `XmpFilterMismatch`) are forced to [`SelectionDecision::Keep`] while preserving their
+///   `XmpFilterMismatch`, `BelowMinFocusScore`) are forced to [`SelectionDecision::Keep`] while preserving their
 ///   original rejection reasons in `EvaluatedPhoto::overridden_rejection_reasons` and updating
 ///   `report.kept` / `report.rejected`.
 /// - Candidates whose RAW file could not be read (`candidate.unreadable` or
@@ -1337,6 +1358,119 @@ mod tests {
                 "dir_z/b_same.cr3",  // non-fav, b_same
                 "dir_b/c_mid.cr3",   // non-fav, c_mid
             ]
+        );
+    }
+
+    #[test]
+    fn min_focus_score_none_preserves_keep_when_focus_score_missing() {
+        let candidate = make_candidate("no_preview.dng", Some("dng"), 1024);
+        let criteria = SelectionCriteria::default();
+        assert_eq!(criteria.min_focus_score, None);
+        assert_eq!(
+            evaluate_candidate(&candidate, &criteria).decision,
+            SelectionDecision::Keep
+        );
+    }
+
+    #[test]
+    fn min_focus_score_keeps_at_or_above_threshold_and_rejects_below_or_missing() {
+        use crate::focus::FocusScore;
+
+        let criteria = SelectionCriteria {
+            min_focus_score: Some(25.0),
+            ..SelectionCriteria::default()
+        };
+
+        let mut above = make_candidate("above.cr3", Some("cr3"), 1024);
+        above.focus_score = Some(FocusScore {
+            score: 40.5,
+            width: 16,
+            height: 16,
+        });
+        assert_eq!(
+            evaluate_candidate(&above, &criteria).decision,
+            SelectionDecision::Keep
+        );
+
+        let mut exact = make_candidate("exact.cr3", Some("cr3"), 1024);
+        exact.focus_score = Some(FocusScore {
+            score: 25.0,
+            width: 16,
+            height: 16,
+        });
+        assert_eq!(
+            evaluate_candidate(&exact, &criteria).decision,
+            SelectionDecision::Keep
+        );
+
+        let mut below = make_candidate("below.cr3", Some("cr3"), 1024);
+        below.focus_score = Some(FocusScore {
+            score: 24.99,
+            width: 16,
+            height: 16,
+        });
+        assert_eq!(
+            evaluate_candidate(&below, &criteria).decision,
+            SelectionDecision::Reject(vec![RejectionReason::BelowMinFocusScore])
+        );
+
+        let missing = make_candidate("missing.cr3", Some("cr3"), 1024);
+        assert_eq!(
+            evaluate_candidate(&missing, &criteria).decision,
+            SelectionDecision::Reject(vec![RejectionReason::BelowMinFocusScore])
+        );
+    }
+
+    #[test]
+    fn min_focus_score_non_finite_threshold_rejects_defensively() {
+        use crate::focus::FocusScore;
+
+        let mut sharp = make_candidate("sharp.cr3", Some("cr3"), 1024);
+        sharp.focus_score = Some(FocusScore {
+            score: 500.0,
+            width: 16,
+            height: 16,
+        });
+
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let criteria = SelectionCriteria {
+                min_focus_score: Some(bad),
+                ..SelectionCriteria::default()
+            };
+            assert_eq!(
+                evaluate_candidate(&sharp, &criteria).decision,
+                SelectionDecision::Reject(vec![RejectionReason::BelowMinFocusScore])
+            );
+        }
+    }
+
+    #[test]
+    fn apply_favorites_overrides_below_min_focus_score_and_preserves_reason() {
+        use crate::focus::FocusScore;
+
+        let mut soft = make_candidate("soft_01.cr3", Some("cr3"), 1024);
+        soft.focus_score = Some(FocusScore {
+            score: 5.0,
+            width: 16,
+            height: 16,
+        });
+
+        let criteria = SelectionCriteria {
+            min_focus_score: Some(25.0),
+            ..SelectionCriteria::default()
+        };
+        let mut report = evaluate_candidates(&[soft], &criteria);
+        assert_eq!(report.kept, 0);
+        assert_eq!(report.rejected, 1);
+
+        let summary = apply_favorites(&mut report, &[String::from("soft_01.cr3")]);
+        assert_eq!(summary.favorites_matched, 1);
+        assert_eq!(report.kept, 1);
+        assert_eq!(report.rejected, 0);
+        assert_eq!(report.items[0].decision, SelectionDecision::Keep);
+        assert_eq!(
+            report.items[0].overridden_rejection_reasons,
+            vec![RejectionReason::BelowMinFocusScore]
         );
     }
 }
