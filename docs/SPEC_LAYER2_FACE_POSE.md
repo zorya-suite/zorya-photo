@@ -59,8 +59,42 @@ This document specifies the small, verifiable Layer 2 increment implemented in `
 
 ---
 
-## 5. Remaining Blockers Before Live ONNX Inference
+## 5. Face Mesh 468 Provenance & Reproducible Conversion
 
-1. **Canonical MediaPipe 468-point Face Mesh `.onnx` hash:** Official `google-ai-edge/mediapipe` releases distribute `.tflite` weights; a verified, reproducible Apache-2.0 `.onnx` conversion and SHA-256 digest must be pinned before enabling downloads or loading.
+Official `google-ai-edge/mediapipe` releases distribute `.tflite` weights rather than `.onnx`:
+
+- **Source URL:** `https://storage.googleapis.com/mediapipe-assets/models/face_landmark.tflite`
+- **Model card:** `https://storage.googleapis.com/mediapipe-assets/Model%20Card%20MediaPipe%20Face%20Mesh%20V2.pdf`
+- **Licence:** `Apache-2.0`
+- **Verified size:** `2439440` bytes
+- **Verified SHA-256:** `2efcb4f4de43c7614b80a3cc3e8a37354b3b3b40f75cce20f6f38f0f25d65493`
+- **Reproducible local conversion:**
+  ```text
+  python3 -m tf2onnx.convert --tflite face_landmark.tflite --output face_mesh_468.onnx --opset 13
+  ```
+
+`MEDIAPIPE_FACE_MESH_468_PROVENANCE.expected_sha256` remains intentionally `None` in source control so unverified/unpinned `.onnx` files are always refused as `UnverifiedHash`. Operators who convert the verified `.tflite` locally may pass `--layer2-face-mesh-sha256 <64-hex>` alongside `--layer2-face-mesh-model <PATH>`.
+
+---
+
+## 6. Safe Local `libonnxruntime` Discovery & Gated Simulation CLI
+
+`discover_local_ort_library` checks strictly read-only, offline paths in precedence order:
+1. Explicit config (`--layer2-ort-dylib <PATH>`) — fails closed if missing/empty.
+2. `ORT_DYLIB_PATH` environment variable — fails closed if missing/empty.
+3. Standard OS library directories (`/usr/local/lib`, `/usr/lib`, `/usr/lib/x86_64-linux-gnu`, `/usr/lib/aarch64-linux-gnu` on Linux; `/opt/homebrew/lib`, `/usr/local/lib` on macOS).
+
+When compiled with `--features layer2-ort`, the CLI exposes disabled-by-default flags:
+- `--layer2-simulate` (required parent flag, always `dry_run = true`, originals untouched)
+- `--layer2-synthetic-calibration` (built-in 5-frame synthetic calibration burst)
+- `--layer2-calibration-fixture <FILE>` (JSON synthetic/self-owned calibration fixture)
+- `--layer2-ort-dylib <PATH>`, `--layer2-yunet-model <PATH>`, `--layer2-face-mesh-model <PATH>`, `--layer2-face-mesh-sha256 <HEX>`
+- `--layer2-max-ear-drop <VAL>`, `--layer2-max-pose-shift <VAL>`, `--layer2-report-json <FILE>`
+
+---
+
+## 7. Remaining Blockers Before Live ONNX Inference
+
+1. **Canonical MediaPipe 468-point Face Mesh `.onnx` hash:** No official upstream `.onnx` release exists; local conversion via `tf2onnx` is documented above, and unpinned `.onnx` loading remains refused by default.
 2. **Dynamic `libonnxruntime` runtime:** Because `ort` uses `load-dynamic` to avoid build-time downloads, live inference requires a local `libonnxruntime` shared library matching the host platform.
 3. **Test fixtures:** All tests in this increment use synthetic `FaceMesh468` landmarks only (no personal, client, or work photos).

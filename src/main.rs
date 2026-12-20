@@ -5,14 +5,22 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use zorya_photo::{
     apply_favorites, apply_sort, extract_raw_metadata_from_file, load_favorites_file,
-    plan_preview_export_path, render_layer1_report_text, render_selection_html_with_options,
-    run_delivery_export, run_lab_batch_export, run_layer1_burst_cull, scan_and_select,
-    validate_lab_prefix, write_lab_manifest, write_layer1_report_json, write_picks_list,
+    plan_preview_export_path, render_layer1_report_text, render_lightroom_ai_report_text,
+    render_selection_html_with_options, run_delivery_export, run_lab_batch_export,
+    run_layer1_burst_cull, run_lightroom_ai, scan_and_select, validate_lab_prefix,
+    write_lab_manifest, write_layer1_report_json, write_lightroom_ai_report_json, write_picks_list,
     write_selection_csv, write_selection_sidecars, DeliveryOptions, LabExportMode,
-    LabExportOptions, Layer1BurstConfig, SelectionCriteria, SelectionDecision, SelectionReport,
-    SortMode, ViewerOptions, DEFAULT_BURST_MAX_GAP_MS, DEFAULT_GALLERY_TITLE,
+    LabExportOptions, Layer1BurstConfig, LightroomAiConfig, SelectionCriteria, SelectionDecision,
+    SelectionReport, SortMode, ViewerOptions, DEFAULT_BURST_MAX_GAP_MS, DEFAULT_GALLERY_TITLE,
     DEFAULT_MAX_DHASH_DISTANCE, DEFAULT_MAX_PHASH_DISTANCE, DEFAULT_MIN_EDGE_SIMILARITY,
     DEFAULT_MIN_HISTOGRAM_SIMILARITY,
+};
+#[cfg(feature = "layer2-ort")]
+use zorya_photo::{
+    built_in_synthetic_calibration_burst, evaluate_layer2_burst_landmarks,
+    load_layer2_calibration_fixture, render_layer2_report_text, run_layer2_ort_pipeline,
+    write_layer2_report_json, Layer2AnalysisConfig, DEFAULT_MAX_NEIGHBOR_POSE_SHIFT,
+    DEFAULT_MAX_RELATIVE_EAR_DROP,
 };
 
 // PT-BR: Enum de CLI para selecionar o modo de exportação em lote do v0.2 Lab.
@@ -221,6 +229,74 @@ struct Cli {
     /// Optional output path for writing the Layer 1 explainable JSON report (never overwrites existing)
     #[arg(long, value_name = "FILE")]
     layer1_report_json: Option<PathBuf>,
+
+    // PT-BR: Flags da simulação da Camada 2 atrás do feature gate `layer2-ort` (desabilitadas por padrão).
+    // EN-GB: Layer 2 simulation flags behind the `layer2-ort` feature gate (disabled by default).
+    // AI-CTX: Always dry-run; originals remain untouched and unverified models are refused.
+    /// Opt-in (Layer 2, feature layer2-ort): run dry-run face/eyelid/pose simulation
+    #[cfg(feature = "layer2-ort")]
+    #[arg(long)]
+    layer2_simulate: bool,
+
+    /// Opt-in (Layer 2): evaluate built-in synthetic 5-frame calibration burst (no real photos)
+    #[cfg(feature = "layer2-ort")]
+    #[arg(long)]
+    layer2_synthetic_calibration: bool,
+
+    /// Opt-in (Layer 2): path to a synthetic/self-owned JSON calibration fixture (requires --layer2-simulate)
+    #[cfg(feature = "layer2-ort")]
+    #[arg(long, value_name = "FILE")]
+    layer2_calibration_fixture: Option<PathBuf>,
+
+    /// Optional explicit path to local libonnxruntime shared library (requires --layer2-simulate)
+    #[cfg(feature = "layer2-ort")]
+    #[arg(long, value_name = "PATH")]
+    layer2_ort_dylib: Option<PathBuf>,
+
+    /// Optional local path to verified YuNet ONNX model (requires --layer2-simulate)
+    #[cfg(feature = "layer2-ort")]
+    #[arg(long, value_name = "PATH")]
+    layer2_yunet_model: Option<PathBuf>,
+
+    /// Optional local path to converted Face Mesh 468 ONNX model (requires --layer2-simulate)
+    #[cfg(feature = "layer2-ort")]
+    #[arg(long, value_name = "PATH")]
+    layer2_face_mesh_model: Option<PathBuf>,
+
+    /// Optional operator-pinned 64-char hex SHA-256 for local Face Mesh ONNX (requires --layer2-simulate)
+    #[cfg(feature = "layer2-ort")]
+    #[arg(long, value_name = "HEX")]
+    layer2_face_mesh_sha256: Option<String>,
+
+    /// Maximum relative EAR drop below intra-burst median (default: 0.35)
+    #[cfg(feature = "layer2-ort")]
+    #[arg(long, default_value_t = DEFAULT_MAX_RELATIVE_EAR_DROP, value_name = "VAL")]
+    layer2_max_ear_drop: f64,
+
+    /// Maximum neighbouring-frame pose shift (IOD-normalised RMS delta, default: 0.25)
+    #[cfg(feature = "layer2-ort")]
+    #[arg(long, default_value_t = DEFAULT_MAX_NEIGHBOR_POSE_SHIFT, value_name = "VAL")]
+    layer2_max_pose_shift: f64,
+
+    /// Optional output path for writing the Layer 2 explainable JSON report (never overwrites existing)
+    #[cfg(feature = "layer2-ort")]
+    #[arg(long, value_name = "FILE")]
+    layer2_report_json: Option<PathBuf>,
+
+    // PT-BR: Flags opcionais do Zorya Lightroom AI para propostas não destrutivas `crs:*`.
+    // EN-GB: Opt-in Zorya Lightroom AI flags for non-destructive `crs:*` develop proposals.
+    // AI-CTX: Dry-run by default; never modifies original photo files.
+    /// Opt-in (Zorya Lightroom AI): propose deterministic non-destructive crs:* develop settings
+    #[arg(long)]
+    lightroom_ai: bool,
+
+    /// Optional directory for writing Lightroom crs:* XMP sidecars atomically (never overwrites existing)
+    #[arg(long, value_name = "DIR")]
+    lightroom_ai_write_xmp_dir: Option<PathBuf>,
+
+    /// Optional output path for writing the Zorya Lightroom AI JSON report (never overwrites existing)
+    #[arg(long, value_name = "FILE")]
+    lightroom_ai_report_json: Option<PathBuf>,
 }
 
 // PT-BR: Valida que `--min-focus-score` seja um número finito maior ou igual a 0.0.
@@ -333,6 +409,44 @@ fn main() -> ExitCode {
     if cli.layer1_burst_cull {
         if let Err(err) = layer1_config.validate() {
             eprintln!("error: {err}");
+            return ExitCode::FAILURE;
+        }
+    }
+
+    // PT-BR: Valida flags da Camada 2 atrás do feature gate `layer2-ort`.
+    // EN-GB: Validate Layer 2 flags behind the `layer2-ort` feature gate.
+    // AI-CTX: Fails fast if sub-flags are passed without --layer2-simulate or fixtures conflict.
+    #[cfg(feature = "layer2-ort")]
+    if !cli.layer2_simulate
+        && (cli.layer2_synthetic_calibration
+            || cli.layer2_calibration_fixture.is_some()
+            || cli.layer2_ort_dylib.is_some()
+            || cli.layer2_yunet_model.is_some()
+            || cli.layer2_face_mesh_model.is_some()
+            || cli.layer2_face_mesh_sha256.is_some()
+            || cli.layer2_report_json.is_some())
+    {
+        eprintln!("error: --layer2-* options require --layer2-simulate");
+        return ExitCode::FAILURE;
+    }
+    #[cfg(feature = "layer2-ort")]
+    if cli.layer2_synthetic_calibration && cli.layer2_calibration_fixture.is_some() {
+        eprintln!(
+            "error: --layer2-synthetic-calibration and --layer2-calibration-fixture are mutually exclusive"
+        );
+        return ExitCode::FAILURE;
+    }
+
+    // PT-BR: Valida flags do Zorya Lightroom AI antes de varrer o diretório.
+    // EN-GB: Validate Zorya Lightroom AI flags before scanning the directory.
+    // AI-CTX: Dry-run is default; --lightroom-ai-write-xmp-dir opts into writing sidecars in a separate dir.
+    if !cli.lightroom_ai {
+        if cli.lightroom_ai_write_xmp_dir.is_some() {
+            eprintln!("error: --lightroom-ai-write-xmp-dir requires --lightroom-ai");
+            return ExitCode::FAILURE;
+        }
+        if cli.lightroom_ai_report_json.is_some() {
+            eprintln!("error: --lightroom-ai-report-json requires --lightroom-ai");
             return ExitCode::FAILURE;
         }
     }
@@ -514,6 +628,105 @@ fn main() -> ExitCode {
         None
     };
 
+    // PT-BR: Executa a simulação dry-run da Camada 2 quando `layer2-ort` está compilado e ativo.
+    // EN-GB: Runs Layer 2 dry-run simulation when `layer2-ort` is compiled and opted in.
+    // AI-CTX: Uses synthetic calibration or fixture, or real ORT pipeline failing closed on blockers.
+    #[cfg(feature = "layer2-ort")]
+    let layer2_result = if cli.layer2_simulate {
+        let layer2_config = Layer2AnalysisConfig {
+            enabled: true,
+            dry_run: true,
+            max_relative_ear_drop: cli.layer2_max_ear_drop,
+            max_neighbor_pose_shift: cli.layer2_max_pose_shift,
+            yunet_model_path: cli.layer2_yunet_model.clone(),
+            face_mesh_model_path: cli.layer2_face_mesh_model.clone(),
+            face_mesh_expected_sha256: cli.layer2_face_mesh_sha256.clone(),
+            ort_dylib_path: cli.layer2_ort_dylib.clone(),
+        };
+        if let Err(err) = layer2_config.validate() {
+            eprintln!("error: {err}");
+            return ExitCode::FAILURE;
+        }
+        let layer2_report = if cli.layer2_synthetic_calibration {
+            let (burst_id, frames) = built_in_synthetic_calibration_burst();
+            match evaluate_layer2_burst_landmarks(&burst_id, &frames, &layer2_config) {
+                Ok(r) => r,
+                Err(err) => {
+                    eprintln!("error running layer2 synthetic simulation: {err}");
+                    return ExitCode::FAILURE;
+                }
+            }
+        } else if let Some(fixture_path) = cli.layer2_calibration_fixture.as_deref() {
+            let (burst_id, frames) = match load_layer2_calibration_fixture(fixture_path) {
+                Ok(pair) => pair,
+                Err(err) => {
+                    eprintln!("error loading layer2 calibration fixture: {err}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            match evaluate_layer2_burst_landmarks(&burst_id, &frames, &layer2_config) {
+                Ok(r) => r,
+                Err(err) => {
+                    eprintln!("error running layer2 fixture simulation: {err}");
+                    return ExitCode::FAILURE;
+                }
+            }
+        } else {
+            let image_paths: Vec<PathBuf> = report
+                .items
+                .iter()
+                .map(|item| item.candidate.path.clone())
+                .collect();
+            match run_layer2_ort_pipeline("live-ort-burst", &image_paths, &layer2_config) {
+                Ok(r) => r,
+                Err(err) => {
+                    eprintln!("error running layer2 ORT pipeline: {err}");
+                    return ExitCode::FAILURE;
+                }
+            }
+        };
+        if let Some(json_path) = cli.layer2_report_json.as_deref() {
+            if let Err(err) = write_layer2_report_json(&layer2_report, json_path) {
+                eprintln!("error writing layer2 report JSON: {err}");
+                return ExitCode::FAILURE;
+            }
+        }
+        Some(layer2_report)
+    } else {
+        None
+    };
+
+    // PT-BR: Executa o Zorya Lightroom AI quando habilitado (dry-run por padrão).
+    // EN-GB: Runs Zorya Lightroom AI when opted in (dry-run by default).
+    // AI-CTX: Keeps SelectionReport JSON output unchanged when --json is passed.
+    let lightroom_ai_result = if cli.lightroom_ai {
+        let candidates: Vec<_> = report
+            .items
+            .iter()
+            .map(|item| item.candidate.clone())
+            .collect();
+        let lr_config = LightroomAiConfig {
+            dry_run: cli.lightroom_ai_write_xmp_dir.is_none(),
+            write_xmp_dir: cli.lightroom_ai_write_xmp_dir.clone(),
+        };
+        let lr_report = match run_lightroom_ai(&candidates, &lr_config) {
+            Ok(r) => r,
+            Err(err) => {
+                eprintln!("error running Zorya Lightroom AI: {err}");
+                return ExitCode::FAILURE;
+            }
+        };
+        if let Some(json_path) = cli.lightroom_ai_report_json.as_deref() {
+            if let Err(err) = write_lightroom_ai_report_json(&lr_report, json_path) {
+                eprintln!("error writing Lightroom AI report JSON: {err}");
+                return ExitCode::FAILURE;
+            }
+        }
+        Some(lr_report)
+    } else {
+        None
+    };
+
     if cli.json {
         match serde_json::to_string_pretty(&report) {
             Ok(json) => println!("{json}"),
@@ -610,6 +823,19 @@ fn main() -> ExitCode {
             print!("{}", render_layer1_report_text(&layer1_report));
             if let Some(json_path) = cli.layer1_report_json.as_deref() {
                 println!("Layer 1 report JSON written: {}", json_path.display());
+            }
+        }
+        #[cfg(feature = "layer2-ort")]
+        if let Some(layer2_report) = layer2_result {
+            print!("{}", render_layer2_report_text(&layer2_report));
+            if let Some(json_path) = cli.layer2_report_json.as_deref() {
+                println!("Layer 2 report JSON written: {}", json_path.display());
+            }
+        }
+        if let Some(lr_report) = lightroom_ai_result {
+            print!("{}", render_lightroom_ai_report_text(&lr_report));
+            if let Some(json_path) = cli.lightroom_ai_report_json.as_deref() {
+                println!("Lightroom AI report JSON written: {}", json_path.display());
             }
         }
     }

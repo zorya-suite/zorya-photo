@@ -108,6 +108,29 @@ pub fn decode_jpeg_to_luma(jpeg_bytes: &[u8]) -> Option<(Vec<u8>, usize, usize)>
     Some((luma, width, height))
 }
 
+// PT-BR: Decodifica um fluxo de bytes JPEG em um buffer RGB de 8 bits e dimensões `(width, height)`.
+// EN-GB: Decodes a JPEG byte stream into an 8-bit RGB pixel buffer and `(width, height)`.
+// AI-CTX: Returns None gracefully on empty, truncated, or undecodable JPEG streams.
+#[must_use]
+pub fn decode_jpeg_to_rgb(jpeg_bytes: &[u8]) -> Option<(Vec<u8>, usize, usize)> {
+    if jpeg_bytes.is_empty() {
+        return None;
+    }
+
+    let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGB);
+    let mut decoder = JpegDecoder::new_with_options(ZCursor::new(jpeg_bytes), options);
+    let rgb = decoder.decode().ok()?;
+    let (width, height) = decoder.dimensions()?;
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let expected_len = width.checked_mul(height)?.checked_mul(3)?;
+    if rgb.len() != expected_len {
+        return None;
+    }
+    Some((rgb, width, height))
+}
+
 /// Decodes an embedded JPEG byte stream to 8-bit grayscale (`ColorSpace::Luma`)
 /// and computes [`compute_grayscale_focus_score`].
 ///
