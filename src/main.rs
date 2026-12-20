@@ -6,11 +6,13 @@ use std::process::ExitCode;
 use zorya_photo::{
     apply_favorites, apply_sort, extract_raw_metadata_from_file, load_favorites_file,
     plan_preview_export_path, render_layer1_report_text, render_lightroom_ai_report_text,
-    render_selection_html_with_options, run_delivery_export, run_lab_batch_export,
-    run_layer1_burst_cull, run_lightroom_ai, scan_and_select, validate_lab_prefix,
-    write_lab_manifest, write_layer1_report_json, write_lightroom_ai_report_json, write_picks_list,
-    write_selection_csv, write_selection_sidecars, DeliveryOptions, LabExportMode,
-    LabExportOptions, Layer1BurstConfig, LightroomAiConfig, SelectionCriteria, SelectionDecision,
+    render_retouch_report_text, render_selection_html_with_options, run_delivery_export,
+    run_lab_batch_export, run_layer1_burst_cull, run_lightroom_ai, run_single_photo_retouch,
+    scan_and_select, undo_retouch_output, validate_lab_prefix, write_lab_manifest,
+    write_layer1_report_json, write_lightroom_ai_report_json, write_picks_list,
+    write_retouch_report_json, write_selection_csv, write_selection_sidecars,
+    AiSuggestionGateConfig, DeliveryOptions, LabExportMode, LabExportOptions, Layer1BurstConfig,
+    LightroomAiConfig, RetouchAdjustments, RetouchOptions, SelectionCriteria, SelectionDecision,
     SelectionReport, SortMode, ViewerOptions, DEFAULT_BURST_MAX_GAP_MS, DEFAULT_GALLERY_TITLE,
     DEFAULT_MAX_DHASH_DISTANCE, DEFAULT_MAX_PHASH_DISTANCE, DEFAULT_MIN_EDGE_SIMILARITY,
     DEFAULT_MIN_HISTOGRAM_SIMILARITY,
@@ -297,6 +299,49 @@ struct Cli {
     /// Optional output path for writing the Zorya Lightroom AI JSON report (never overwrites existing)
     #[arg(long, value_name = "FILE")]
     lightroom_ai_report_json: Option<PathBuf>,
+
+    // PT-BR: Flags opcionais do Zorya Retouch (Incremento 1): edição por foto não destrutiva e reversível.
+    // EN-GB: Opt-in Zorya Retouch (Increment 1) flags: per-photo non-destructive reversible editing.
+    // AI-CTX: Single-photo only; rejects directories; dry-run unless --retouch-output-dir is supplied.
+    /// Opt-in (Zorya Retouch): apply bounded non-destructive edits to a single photo file
+    #[arg(long)]
+    retouch: bool,
+
+    /// Optional output directory for writing the retouched BMP copy and undoable recipe JSON
+    #[arg(long, value_name = "DIR")]
+    retouch_output_dir: Option<PathBuf>,
+
+    /// Gentle exposure adjustment in EV (clamped to [-1.0, +1.0])
+    #[arg(long, allow_negative_numbers = true, default_value_t = 0.0)]
+    retouch_exposure: f64,
+
+    /// Gentle temperature balance shift (clamped to [-1.0, +1.0])
+    #[arg(long, allow_negative_numbers = true, default_value_t = 0.0)]
+    retouch_temperature: f64,
+
+    /// Gentle tint balance shift (clamped to [-1.0, +1.0])
+    #[arg(long, allow_negative_numbers = true, default_value_t = 0.0)]
+    retouch_tint: f64,
+
+    /// Gentle saturation delta (clamped to [-0.25, +0.25])
+    #[arg(long, allow_negative_numbers = true, default_value_t = 0.0)]
+    retouch_saturation: f64,
+
+    /// Gentle unsharp-mask sharpening amount (clamped to [0.0, 0.50])
+    #[arg(long, allow_negative_numbers = true, default_value_t = 0.0)]
+    retouch_sharpen: f64,
+
+    /// Optional selections.json item id linking this retouch recipe to zorya.selections.v1
+    #[arg(long, value_name = "ID")]
+    retouch_selection_id: Option<String>,
+
+    /// Optional output path for writing the Zorya Retouch JSON report (never overwrites existing)
+    #[arg(long, value_name = "FILE")]
+    retouch_report_json: Option<PathBuf>,
+
+    /// Opt-in (Zorya Retouch): undo a generated copy using its recipe JSON while verifying original SHA-256
+    #[arg(long, value_name = "RECIPE_JSON")]
+    retouch_undo: Option<PathBuf>,
 }
 
 // PT-BR: Valida que `--min-focus-score` seja um número finito maior ou igual a 0.0.
@@ -448,6 +493,94 @@ fn main() -> ExitCode {
         if cli.lightroom_ai_report_json.is_some() {
             eprintln!("error: --lightroom-ai-report-json requires --lightroom-ai");
             return ExitCode::FAILURE;
+        }
+    }
+
+    // PT-BR: Valida e executa flags do Zorya Retouch antes de qualquer varredura de diretório.
+    // EN-GB: Validate and execute Zorya Retouch flags before any directory scanning.
+    // AI-CTX: Strictly single-photo; refuses directories and runs before scan_and_select.
+    if cli.retouch && cli.retouch_undo.is_some() {
+        eprintln!("error: --retouch and --retouch-undo are mutually exclusive");
+        return ExitCode::FAILURE;
+    }
+    if !cli.retouch
+        && (cli.retouch_output_dir.is_some()
+            || cli.retouch_selection_id.is_some()
+            || cli.retouch_report_json.is_some()
+            || cli.retouch_exposure != 0.0
+            || cli.retouch_temperature != 0.0
+            || cli.retouch_tint != 0.0
+            || cli.retouch_saturation != 0.0
+            || cli.retouch_sharpen != 0.0)
+    {
+        eprintln!("error: --retouch-* options require --retouch");
+        return ExitCode::FAILURE;
+    }
+    if let Some(recipe_path) = cli.retouch_undo.as_deref() {
+        match undo_retouch_output(recipe_path, &cli.path) {
+            Ok(undo_report) => {
+                if cli.json {
+                    match serde_json::to_string_pretty(&undo_report) {
+                        Ok(json) => println!("{json}"),
+                        Err(err) => {
+                            eprintln!("error serializing retouch undo report: {err}");
+                            return ExitCode::FAILURE;
+                        }
+                    }
+                } else {
+                    println!(
+                        "Zorya Retouch Undo: recipe_id={} copy_removed={} originals_untouched={}",
+                        undo_report.recipe_id,
+                        undo_report.copy_removed,
+                        undo_report.original_file_untouched
+                    );
+                }
+                return ExitCode::SUCCESS;
+            }
+            Err(err) => {
+                eprintln!("error: {err}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+    if cli.retouch {
+        let options = RetouchOptions {
+            output_dir: cli.retouch_output_dir.clone(),
+            adjustments: RetouchAdjustments {
+                exposure_ev: cli.retouch_exposure,
+                temperature_shift: cli.retouch_temperature,
+                tint_shift: cli.retouch_tint,
+                saturation_delta: cli.retouch_saturation,
+                sharpen_amount: cli.retouch_sharpen,
+            },
+            selection_id: cli.retouch_selection_id.clone(),
+            ai_gate: AiSuggestionGateConfig::default(),
+        };
+        match run_single_photo_retouch(&cli.path, &options) {
+            Ok(retouch_report) => {
+                if let Some(report_path) = cli.retouch_report_json.as_deref() {
+                    if let Err(err) = write_retouch_report_json(&retouch_report, report_path) {
+                        eprintln!("error writing retouch report JSON: {err}");
+                        return ExitCode::FAILURE;
+                    }
+                }
+                if cli.json {
+                    match serde_json::to_string_pretty(&retouch_report) {
+                        Ok(json) => println!("{json}"),
+                        Err(err) => {
+                            eprintln!("error serializing retouch report: {err}");
+                            return ExitCode::FAILURE;
+                        }
+                    }
+                } else {
+                    print!("{}", render_retouch_report_text(&retouch_report));
+                }
+                return ExitCode::SUCCESS;
+            }
+            Err(err) => {
+                eprintln!("error: {err}");
+                return ExitCode::FAILURE;
+            }
         }
     }
 

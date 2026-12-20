@@ -9,6 +9,7 @@ pub mod lightroom_ai;
 pub mod model;
 pub mod picks_export;
 pub mod raw_meta;
+pub mod retouch;
 pub mod scanner;
 pub mod selector;
 pub mod viewer;
@@ -97,6 +98,20 @@ pub use raw_meta::{
     plan_preview_export_path, preview_export_filename, write_selection_sidecars,
     write_sidecar_xmp_atomic, write_sidecar_xmp_for_raw_atomic, EmbeddedJpegPreview, RawMetadata,
     SidecarXmpMetadata, XmpWriteError, RAW_EXTENSIONS,
+};
+pub use retouch::{
+    apply_retouch_to_rgb, compute_photo_metrics, decode_bmp_24, encode_bmp_24,
+    evaluate_ai_suggestion_gate, load_single_photo_rgb, render_retouch_report_text,
+    request_ai_suggestion, run_single_photo_retouch, undo_retouch_output, validate_env_var_name,
+    validate_local_endpoint_url, validate_vault_path, write_retouch_report_json, AiProviderKind,
+    AiSuggestionGateConfig, AiSuggestionGateStatus, AiSuggestionGateSummary, BeforeAfterMetadata,
+    CredentialSource, MetricsDelta, PhotoMetricsSnapshot, RetouchAdjustments, RetouchError,
+    RetouchOptions, RetouchRecipe, RetouchReport, RetouchSafetyPolicy, RetouchSuggestion,
+    RetouchSuggestionProvider, RetouchSuggestionRequest, RetouchUndoReport, RetouchUndoStep,
+    RgbImage, MAX_EXPOSURE_EV, MAX_SATURATION_DELTA, MAX_SHARPEN_AMOUNT, MAX_TEMPERATURE_SHIFT,
+    MAX_TINT_SHIFT, MIN_EXPOSURE_EV, MIN_SATURATION_DELTA, MIN_SHARPEN_AMOUNT,
+    MIN_TEMPERATURE_SHIFT, MIN_TINT_SHIFT, RETOUCH_RECIPE_SCHEMA_VERSION,
+    RETOUCH_REPORT_SCHEMA_VERSION,
 };
 pub use scanner::{scan_directory, ScanError};
 pub use selector::{
