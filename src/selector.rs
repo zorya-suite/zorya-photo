@@ -416,6 +416,22 @@ fn flush_timestamp_chain(
     });
 }
 
+// PT-BR: Agrega deterministicamente a contagem de cada motivo de rejeição entre os itens avaliados.
+// EN-GB: Deterministically aggregates the count of each rejection reason across evaluated items.
+// AI-CTX: Uses BTreeMap keyed by RejectionReason::code() for stable alphabetical ordering in JSON and CLI output.
+#[must_use]
+pub fn count_rejection_reasons(items: &[EvaluatedPhoto]) -> BTreeMap<String, usize> {
+    let mut counts = BTreeMap::new();
+    for item in items {
+        if let SelectionDecision::Reject(reasons) = &item.decision {
+            for reason in reasons {
+                *counts.entry(reason.code().to_string()).or_insert(0) += 1;
+            }
+        }
+    }
+    counts
+}
+
 /// Evaluates all candidates against `criteria` and produces a deterministic `SelectionReport`.
 #[must_use]
 pub fn evaluate_candidates(
@@ -430,6 +446,7 @@ pub fn evaluate_candidates(
     let kept = items.iter().filter(|item| item.decision.is_keep()).count();
     let total_scanned = items.len();
     let rejected = total_scanned - kept;
+    let rejection_reason_counts = count_rejection_reasons(&items);
     let duplicate_groups = detect_duplicate_groups(candidates);
     let duplicate_group_count = duplicate_groups.len();
     let burst_groups = detect_burst_groups(candidates);
@@ -439,6 +456,7 @@ pub fn evaluate_candidates(
         total_scanned,
         kept,
         rejected,
+        rejection_reason_counts,
         duplicate_group_count,
         duplicate_groups,
         burst_group_count,
@@ -601,6 +619,11 @@ pub fn apply_favorites(report: &mut SelectionReport, entries: &[String]) -> Favo
             }
         }
     }
+
+    // PT-BR: Recalcula as contagens de rejeição após os overrides de favoritos.
+    // EN-GB: Recomputes rejection reason counts after favorite overrides are applied.
+    // AI-CTX: Keeps report.rejection_reason_counts consistent with updated item decisions and kept/rejected totals.
+    report.rejection_reason_counts = count_rejection_reasons(&report.items);
 
     let favorites_entries = entries.len();
     let favorites_unmatched = favorites_entries.saturating_sub(matched_entries.len());
@@ -1472,5 +1495,60 @@ mod tests {
             report.items[0].overridden_rejection_reasons,
             vec![RejectionReason::BelowMinFocusScore]
         );
+    }
+
+    #[test]
+    fn evaluate_candidates_populates_deterministic_rejection_reason_counts() {
+        use crate::focus::FocusScore;
+
+        let mut keep = make_candidate("keep.cr3", Some("cr3"), 1024);
+        keep.focus_score = Some(FocusScore {
+            score: 25.0,
+            width: 16,
+            height: 16,
+        });
+        let empty_txt = make_candidate("empty.txt", Some("txt"), 0);
+        let missing_focus = make_candidate("soft.cr3", Some("cr3"), 1024);
+
+        let all_kept =
+            evaluate_candidates(std::slice::from_ref(&keep), &SelectionCriteria::default());
+        assert!(all_kept.rejection_reason_counts.is_empty());
+
+        let criteria = SelectionCriteria {
+            min_focus_score: Some(10.0),
+            ..SelectionCriteria::default()
+        };
+        let report = evaluate_candidates(&[keep, empty_txt, missing_focus], &criteria);
+        let keys: Vec<&str> = report
+            .rejection_reason_counts
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            keys,
+            vec!["BelowMinFocusScore", "EmptyFile", "UnsupportedExtension"]
+        );
+        assert_eq!(report.rejection_reason_counts["BelowMinFocusScore"], 2);
+        assert_eq!(report.rejection_reason_counts["EmptyFile"], 1);
+        assert_eq!(report.rejection_reason_counts["UnsupportedExtension"], 1);
+    }
+
+    #[test]
+    fn apply_favorites_updates_rejection_reason_counts_when_overriding_rejects() {
+        let soft = make_candidate("soft.cr3", Some("cr3"), 1024);
+        let mut unreadable = make_candidate("broken.cr3", Some("cr3"), 1024);
+        unreadable.unreadable = true;
+
+        let criteria = SelectionCriteria {
+            min_focus_score: Some(10.0),
+            ..SelectionCriteria::default()
+        };
+        let mut report = evaluate_candidates(&[soft, unreadable], &criteria);
+        assert_eq!(report.rejection_reason_counts["BelowMinFocusScore"], 2);
+        assert_eq!(report.rejection_reason_counts["UnreadableFile"], 1);
+
+        let _ = apply_favorites(&mut report, &[String::from("soft.cr3")]);
+        assert_eq!(report.rejection_reason_counts["BelowMinFocusScore"], 1);
+        assert_eq!(report.rejection_reason_counts["UnreadableFile"], 1);
     }
 }

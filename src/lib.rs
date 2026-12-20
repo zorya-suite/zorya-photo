@@ -46,9 +46,9 @@ pub use raw_meta::{
 };
 pub use scanner::{scan_directory, ScanError};
 pub use selector::{
-    apply_favorites, apply_sort, detect_burst_groups, detect_duplicate_groups, evaluate_candidate,
-    evaluate_candidates, load_favorites_file, parse_favorites, FavoritesError, SortMode,
-    BURST_TIMESTAMP_MAX_GAP_SECS,
+    apply_favorites, apply_sort, count_rejection_reasons, detect_burst_groups,
+    detect_duplicate_groups, evaluate_candidate, evaluate_candidates, load_favorites_file,
+    parse_favorites, FavoritesError, SortMode, BURST_TIMESTAMP_MAX_GAP_SECS,
 };
 pub use viewer::{
     escape_html, render_selection_html, render_selection_html_with_options, ViewerOptions,

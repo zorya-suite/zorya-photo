@@ -1,5 +1,6 @@
 use crate::focus::FocusScore;
 use serde::Serialize;
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
 
@@ -311,6 +312,11 @@ pub struct SelectionReport {
     pub total_scanned: usize,
     pub kept: usize,
     pub rejected: usize,
+    // PT-BR: Contagem determinística de motivos de rejeição entre os itens rejeitados (chaveada por RejectionReason::code).
+    // EN-GB: Deterministic count of rejection reasons across rejected items (keyed by RejectionReason::code).
+    // AI-CTX: Omitted from JSON when empty for backward compatibility; recomputed after apply_favorites.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub rejection_reason_counts: BTreeMap<String, usize>,
     pub duplicate_group_count: usize,
     pub duplicate_groups: Vec<DuplicateGroup>,
     pub burst_group_count: usize,

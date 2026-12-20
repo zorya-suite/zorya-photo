@@ -321,6 +321,10 @@ fn cli_min_focus_score_filters_candidates_in_json_and_csv_and_respects_favorites
     assert_eq!(parsed["total_scanned"], 3);
     assert_eq!(parsed["kept"], 1);
     assert_eq!(parsed["rejected"], 2);
+    assert_eq!(
+        parsed["rejection_reason_counts"],
+        serde_json::json!({ "BelowMinFocusScore": 2 })
+    );
 
     let items = parsed["items"].as_array().expect("items array");
     let find_item = |name: &str| {
@@ -361,6 +365,10 @@ fn cli_min_focus_score_filters_candidates_in_json_and_csv_and_respects_favorites
         serde_json::from_str(&String::from_utf8_lossy(&fav_out.stdout)).expect("parse JSON");
     assert_eq!(fav_parsed["kept"], 2);
     assert_eq!(fav_parsed["rejected"], 1);
+    assert_eq!(
+        fav_parsed["rejection_reason_counts"],
+        serde_json::json!({ "BelowMinFocusScore": 1 })
+    );
     let fav_items = fav_parsed["items"].as_array().expect("items array");
     let flat_item = fav_items
         .iter()
@@ -371,6 +379,50 @@ fn cli_min_focus_score_filters_candidates_in_json_and_csv_and_respects_favorites
         flat_item["overridden_rejection_reasons"],
         serde_json::json!(["BelowMinFocusScore"])
     );
+}
+
+#[test]
+fn cli_human_and_json_report_rejection_reason_counts_and_omit_when_none_rejected() {
+    let dir = TempTestDir::new("rejection_counts_summary");
+    let photos = dir.path().join("photos");
+    fs::create_dir_all(&photos).expect("create photos subdir");
+
+    let mut sharp = vec![0x49, 0x49, 0x2A, 0x00];
+    sharp.extend_from_slice(&synthetic_8x8_jpeg(true));
+    let mut flat = vec![0x49, 0x49, 0x2A, 0x00];
+    flat.extend_from_slice(&synthetic_8x8_jpeg(false));
+
+    fs::write(photos.join("sharp.cr3"), &sharp).expect("write sharp.cr3");
+    fs::write(photos.join("flat.cr3"), &flat).expect("write flat.cr3");
+    fs::write(photos.join("no_preview.dng"), b"synthetic-no-preview")
+        .expect("write no_preview.dng");
+
+    let with_rejects = Command::new(cli_bin())
+        .arg(&photos)
+        .arg("--min-focus-score")
+        .arg("0.01")
+        .output()
+        .expect("run CLI with --min-focus-score");
+    assert!(with_rejects.status.success());
+    let human_rejects = String::from_utf8_lossy(&with_rejects.stdout);
+    assert!(human_rejects.contains("Rejection reasons: BelowMinFocusScore: 2"));
+
+    let all_kept_human = Command::new(cli_bin())
+        .arg(&photos)
+        .output()
+        .expect("run CLI with default criteria");
+    assert!(all_kept_human.status.success());
+    let human_ok = String::from_utf8_lossy(&all_kept_human.stdout);
+    assert!(!human_ok.contains("Rejection reasons:"));
+
+    let all_kept_json = Command::new(cli_bin())
+        .arg(&photos)
+        .arg("--json")
+        .output()
+        .expect("run CLI --json with default criteria");
+    assert!(all_kept_json.status.success());
+    let json_ok = String::from_utf8_lossy(&all_kept_json.stdout);
+    assert!(!json_ok.contains("\"rejection_reason_counts\""));
 }
 
 #[test]

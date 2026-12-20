@@ -341,6 +341,18 @@ fn print_human_report(report: &SelectionReport) {
         report.burst_group_count
     );
 
+    // PT-BR: Exibe o resumo de contagem por motivo de rejeição quando houver itens rejeitados.
+    // EN-GB: Prints per-reason rejection counts when at least one item was rejected.
+    // AI-CTX: Omitted when rejection_reason_counts is empty to keep zero-rejection output unchanged.
+    if !report.rejection_reason_counts.is_empty() {
+        let summary: Vec<String> = report
+            .rejection_reason_counts
+            .iter()
+            .map(|(reason, count)| format!("{reason}: {count}"))
+            .collect();
+        println!("Rejection reasons: {}", summary.join(" | "));
+    }
+
     for item in &report.items {
         let path_display = item.candidate.path.display();
         let mut extras = Vec::new();
