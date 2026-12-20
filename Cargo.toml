@@ -8,9 +8,11 @@ description = "Minimal, deterministic photo selection and culling foundation"
 [features]
 default = []
 ml-eyes = ["dep:tract-onnx"]
+layer2-ort = ["dep:ort"]
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
+ort = { version = "2.0.0-rc.15", optional = true, default-features = false, features = ["std", "load-dynamic"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "1"
