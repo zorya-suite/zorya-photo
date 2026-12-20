@@ -85,6 +85,9 @@ fn cli_help_lists_key_flags() {
     for flag in [
         "--json",
         "--selection-csv",
+        "--picks-list",
+        "--min-focus-score",
+        "Laplacian variance",
         "--favorites",
         "--sort",
         "--viewer-html",
@@ -448,4 +451,204 @@ fn cli_min_focus_score_rejects_invalid_values() {
             "expected diagnostic error for {bad}, got: {stderr}"
         );
     }
+}
+
+// PT-BR: Teste de aceitação ponta a ponta do fluxo v0.1 por qualidade com fixtures sintéticos e verificação não destrutiva.
+// EN-GB: End-to-end acceptance test of the v0.1 quality-based workflow using synthetic fixtures and non-destructive checks.
+// AI-CTX: Verifies JSON report, rejection_reason_counts, CSV export, picks list, and unchanged source directory bytes.
+#[test]
+fn cli_v01_quality_workflow_end_to_end_non_destructive_outputs() {
+    let root = TempTestDir::new("v01_e2e_workflow");
+    let photos = root.path().join("photos");
+    let out = root.path().join("out");
+    fs::create_dir_all(&photos).expect("create photos dir");
+    fs::create_dir_all(&out).expect("create out dir");
+
+    let mut sharp_bytes = b"RAWHEAD\0\0\0\0".to_vec();
+    sharp_bytes.extend_from_slice(&synthetic_8x8_jpeg(true));
+    let mut blurry_bytes = b"RAWHEAD\0\0\0\0".to_vec();
+    blurry_bytes.extend_from_slice(&synthetic_8x8_jpeg(false));
+
+    let sharp_path = photos.join("sharp_hero.cr3");
+    let blurry_path = photos.join("blurry_shot.cr3");
+    let empty_path = photos.join("empty_frame.cr3");
+    let notes_path = photos.join("notes.txt");
+
+    fs::write(&sharp_path, &sharp_bytes).expect("write sharp_hero.cr3");
+    fs::write(&blurry_path, &blurry_bytes).expect("write blurry_shot.cr3");
+    fs::write(&empty_path, b"").expect("write empty_frame.cr3");
+    fs::write(&notes_path, b"synthetic note").expect("write notes.txt");
+
+    let snapshot = |dir: &Path| -> Vec<(String, Vec<u8>)> {
+        let mut entries = fs::read_dir(dir)
+            .expect("read photos dir")
+            .map(|e| {
+                let entry = e.expect("dir entry");
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let bytes = fs::read(entry.path()).expect("read file bytes");
+                (name, bytes)
+            })
+            .collect::<Vec<_>>();
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        entries
+    };
+    let before = snapshot(&photos);
+
+    let csv_path = out.join("selection.csv");
+    let picks_path = out.join("picks.txt");
+    let output = Command::new(cli_bin())
+        .arg(&photos)
+        .arg("--min-focus-score")
+        .arg("0.01")
+        .arg("--sort")
+        .arg("focus")
+        .arg("--selection-csv")
+        .arg(&csv_path)
+        .arg("--picks-list")
+        .arg(&picks_path)
+        .arg("--json")
+        .output()
+        .expect("run v0.1 quality workflow");
+
+    assert!(
+        output.status.success(),
+        "workflow must exit 0, stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let parsed: Value =
+        serde_json::from_slice(&output.stdout).expect("stdout must be valid JSON report");
+    assert_eq!(parsed["total_scanned"], 4);
+    assert_eq!(parsed["kept"], 1);
+    assert_eq!(parsed["rejected"], 3);
+    assert_eq!(parsed["rejection_reason_counts"]["BelowMinFocusScore"], 3);
+    assert_eq!(parsed["rejection_reason_counts"]["EmptyFile"], 1);
+    assert_eq!(parsed["rejection_reason_counts"]["UnsupportedExtension"], 1);
+    assert_eq!(
+        parsed["items"][0]["candidate"]["file_name"],
+        "sharp_hero.cr3"
+    );
+    assert_eq!(parsed["items"][0]["decision"], "Keep");
+
+    let csv = fs::read_to_string(&csv_path).expect("read selection.csv");
+    let csv_lines: Vec<&str> = csv.lines().collect();
+    assert_eq!(csv_lines.len(), 5, "CSV must have header + 4 rows");
+    assert_eq!(
+        csv_lines[0],
+        "file_name,path,decision,rejection_reasons,rating,label,focus_score,exif_datetime_original,favorite"
+    );
+    assert!(
+        csv_lines[1].starts_with("sharp_hero.cr3,"),
+        "first CSV row should be sharp_hero.cr3: {}",
+        csv_lines[1]
+    );
+    assert!(
+        csv_lines[1].contains(",Keep,"),
+        "first CSV row should be Keep: {}",
+        csv_lines[1]
+    );
+
+    let picks = fs::read_to_string(&picks_path).expect("read picks.txt");
+    assert_eq!(picks, format!("{}\n", sharp_path.display()));
+
+    let after = snapshot(&photos);
+    assert_eq!(
+        after, before,
+        "source photos directory must remain untouched"
+    );
+}
+
+// PT-BR: Garante que --picks-list recuse sobrescrever arquivo existente e falhe com diretório pai ausente.
+// EN-GB: Ensures --picks-list refuses to overwrite existing files and fails on missing parent directories.
+// AI-CTX: Guards the non-destructive contract for plain-text picks output at the CLI boundary.
+#[test]
+fn cli_picks_list_refuses_overwrite_and_missing_parent() {
+    let dir = TempTestDir::new("picks_safety");
+    create_synthetic_photo_dir(dir.path());
+
+    let existing = dir.path().join("existing_picks.txt");
+    let sentinel = b"do-not-overwrite";
+    fs::write(&existing, sentinel).expect("write existing picks file");
+
+    let overwrite_out = Command::new(cli_bin())
+        .arg(dir.path())
+        .arg("--picks-list")
+        .arg(&existing)
+        .output()
+        .expect("run --picks-list on existing file");
+    assert!(
+        !overwrite_out.status.success(),
+        "--picks-list must refuse overwrite"
+    );
+    let overwrite_stderr = String::from_utf8_lossy(&overwrite_out.stderr);
+    assert!(
+        overwrite_stderr.contains("already exists"),
+        "expected overwrite error, got: {overwrite_stderr}"
+    );
+    assert_eq!(fs::read(&existing).expect("read sentinel"), sentinel);
+
+    let missing_parent = dir.path().join("does_not_exist").join("picks.txt");
+    let missing_out = Command::new(cli_bin())
+        .arg(dir.path())
+        .arg("--picks-list")
+        .arg(&missing_parent)
+        .output()
+        .expect("run --picks-list with missing parent");
+    assert!(
+        !missing_out.status.success(),
+        "--picks-list must fail when parent directory is missing"
+    );
+    let missing_stderr = String::from_utf8_lossy(&missing_out.stderr);
+    assert!(
+        missing_stderr.contains("parent directory does not exist"),
+        "expected missing parent error, got: {missing_stderr}"
+    );
+}
+
+// PT-BR: Verifica mensagens de erro acionáveis para caminho inexistente, arquivo em vez de diretório e limites contraditórios.
+// EN-GB: Verifies actionable error messages for missing path, file instead of directory, and contradictory byte bounds.
+// AI-CTX: Ensures CLI exits non-zero with clear stderr diagnostics before scanning or writing outputs.
+#[test]
+fn cli_actionable_errors_for_invalid_paths_and_byte_bounds() {
+    let dir = TempTestDir::new("actionable_errors");
+    create_synthetic_photo_dir(dir.path());
+
+    let missing_dir = dir.path().join("missing_photos");
+    let missing_out = Command::new(cli_bin())
+        .arg(&missing_dir)
+        .output()
+        .expect("run on missing path");
+    assert!(!missing_out.status.success());
+    let missing_stderr = String::from_utf8_lossy(&missing_out.stderr);
+    assert!(
+        missing_stderr.contains("target path does not exist"),
+        "expected missing path error, got: {missing_stderr}"
+    );
+
+    let file_path = dir.path().join("note.txt");
+    let file_out = Command::new(cli_bin())
+        .arg(&file_path)
+        .output()
+        .expect("run on file path");
+    assert!(!file_out.status.success());
+    let file_stderr = String::from_utf8_lossy(&file_out.stderr);
+    assert!(
+        file_stderr.contains("target path is not a directory"),
+        "expected not-a-directory error, got: {file_stderr}"
+    );
+
+    let bounds_out = Command::new(cli_bin())
+        .arg(dir.path())
+        .arg("--min-bytes")
+        .arg("1000")
+        .arg("--max-bytes")
+        .arg("500")
+        .output()
+        .expect("run with contradictory byte bounds");
+    assert!(!bounds_out.status.success());
+    let bounds_stderr = String::from_utf8_lossy(&bounds_out.stderr);
+    assert!(
+        bounds_stderr.contains("--min-bytes (1000) cannot be greater than --max-bytes (500)"),
+        "expected byte bounds error, got: {bounds_stderr}"
+    );
 }

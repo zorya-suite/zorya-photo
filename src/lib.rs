@@ -2,6 +2,7 @@ pub mod csv_export;
 pub mod eyes;
 pub mod focus;
 pub mod model;
+pub mod picks_export;
 pub mod raw_meta;
 pub mod scanner;
 pub mod selector;
@@ -13,6 +14,7 @@ pub use csv_export::{
     escape_csv_field, render_selection_csv, write_selection_csv, CsvExportError,
     SELECTION_CSV_HEADER,
 };
+pub use picks_export::{render_picks_list, write_picks_list, PicksExportError};
 
 #[cfg(feature = "ml-eyes")]
 pub use eyes::TractEyeAnalyzer;
