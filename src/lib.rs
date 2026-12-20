@@ -1,3 +1,4 @@
+pub mod burst_cull;
 pub mod csv_export;
 pub mod delivery;
 pub mod eyes;
@@ -12,6 +13,17 @@ pub mod viewer;
 
 use std::path::Path;
 
+pub use burst_cull::{
+    analyze_layer1_frames, compute_dhash_64, compute_edge_signature, compute_luma_histogram,
+    compute_phash_64, downsample_luma_area, edge_cosine_similarity,
+    execute_or_simulate_kept_copies, hamming_distance_u64, histogram_intersection,
+    parse_timestamp_to_unix_ms, render_layer1_report_text, run_layer1_burst_cull,
+    write_layer1_report_json, BurstCullError, BurstFrameDecision, BurstFrameDecisionStatus,
+    BurstRejectionReason, CopyPlanEntry, CopyPlanStatus, FrameVisualFeatures, Layer1BurstConfig,
+    Layer1BurstReport, Layer1FrameInput, MlGateStatus, NearDuplicateGroup, NeighborSimilarity,
+    DEFAULT_BURST_MAX_GAP_MS, DEFAULT_MAX_DHASH_DISTANCE, DEFAULT_MAX_PHASH_DISTANCE,
+    DEFAULT_MIN_EDGE_SIMILARITY, DEFAULT_MIN_HISTOGRAM_SIMILARITY,
+};
 pub use csv_export::{
     escape_csv_field, render_selection_csv, write_selection_csv, CsvExportError,
     SELECTION_CSV_HEADER,

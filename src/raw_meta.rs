@@ -265,6 +265,10 @@ fn parse_exif_datetime_from_tiff(tiff: &[u8]) -> Option<String> {
 
     let mut exif_ifd_offset: Option<usize> = None;
     let mut ifd0_datetime: Option<String> = None;
+    // PT-BR: Captura opcional de fração de segundo (SubSecTime 0x9290) para precisão em milissegundos.
+    // EN-GB: Optional sub-second fraction (SubSecTime 0x9290) for millisecond precision.
+    // AI-CTX: Appended as `.mmm` only when valid ASCII digits are present; preserves second-level output otherwise.
+    let mut ifd0_subsec: Option<String> = None;
 
     let count = usize::from(read_u16(tiff, ifd0_offset, is_le)?);
     let entries_start = ifd0_offset.checked_add(2)?;
@@ -282,26 +286,70 @@ fn parse_exif_datetime_from_tiff(tiff: &[u8]) -> Option<String> {
             }
         } else if tag == 0x0132 && field_type == 2 && ifd0_datetime.is_none() {
             ifd0_datetime = read_tiff_ascii(tiff, entry_off + 8, value_count, is_le);
+        } else if tag == 0x9290 && field_type == 2 && ifd0_subsec.is_none() {
+            ifd0_subsec = read_tiff_ascii(tiff, entry_off + 8, value_count, is_le);
         }
     }
 
     if let Some(exif_off) = exif_ifd_offset {
         let exif_count = usize::from(read_u16(tiff, exif_off, is_le)?);
         let exif_entries_start = exif_off.checked_add(2)?;
+        let mut dt_orig: Option<String> = None;
+        let mut subsec_orig: Option<String> = None;
+        let mut exif_subsec: Option<String> = None;
         for idx in 0..exif_count {
             let entry_off = exif_entries_start.checked_add(idx.checked_mul(12)?)?;
             let tag = read_u16(tiff, entry_off, is_le)?;
             let field_type = read_u16(tiff, entry_off + 2, is_le)?;
             let value_count = usize::try_from(read_u32(tiff, entry_off + 4, is_le)?).ok()?;
-            if tag == 0x9003 && field_type == 2 {
-                if let Some(dt_orig) = read_tiff_ascii(tiff, entry_off + 8, value_count, is_le) {
-                    return Some(dt_orig);
-                }
+            if tag == 0x9003 && field_type == 2 && dt_orig.is_none() {
+                dt_orig = read_tiff_ascii(tiff, entry_off + 8, value_count, is_le);
+            } else if tag == 0x9291 && field_type == 2 && subsec_orig.is_none() {
+                subsec_orig = read_tiff_ascii(tiff, entry_off + 8, value_count, is_le);
+            } else if tag == 0x9290 && field_type == 2 && exif_subsec.is_none() {
+                exif_subsec = read_tiff_ascii(tiff, entry_off + 8, value_count, is_le);
             }
+        }
+        if let Some(dt) = dt_orig {
+            if let Some(ms) = subsec_orig.as_deref().and_then(normalize_subsec_to_millis) {
+                return Some(format!("{dt}.{ms:03}"));
+            }
+            return Some(dt);
+        }
+        if ifd0_subsec.is_none() {
+            ifd0_subsec = exif_subsec;
         }
     }
 
-    ifd0_datetime
+    ifd0_datetime.map(|dt| {
+        if let Some(ms) = ifd0_subsec.as_deref().and_then(normalize_subsec_to_millis) {
+            format!("{dt}.{ms:03}")
+        } else {
+            dt
+        }
+    })
+}
+
+// PT-BR: Normaliza uma string EXIF de fração de segundo para milissegundos inteiros (0..=999).
+// EN-GB: Normalises an EXIF sub-second string to integer milliseconds (0..=999).
+// AI-CTX: Leading ASCII digits only ("5" -> 500, "25" -> 250, "123" -> 123, "1239" -> 123); empty/non-digit returns None.
+fn normalize_subsec_to_millis(raw: &str) -> Option<u16> {
+    let digits: String = raw
+        .trim()
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .take(3)
+        .collect();
+    if digits.is_empty() {
+        return None;
+    }
+    let value = digits.parse::<u16>().ok()?;
+    let ms = match digits.len() {
+        1 => value * 100,
+        2 => value * 10,
+        _ => value,
+    };
+    Some(ms)
 }
 
 fn read_tiff_ascii(
@@ -1783,6 +1831,94 @@ mod tests {
             extract_exif_datetime_original_from_jpeg(b"not a jpeg"),
             None
         );
+    }
+
+    // PT-BR: Constrói JPEG sintético com DateTimeOriginal e SubSecTimeOriginal opcional.
+    // EN-GB: Builds a synthetic JPEG with DateTimeOriginal and optional SubSecTimeOriginal.
+    // AI-CTX: Test helper verifying millisecond EXIF timestamp extraction without real image files.
+    fn build_synthetic_exif_subsec_jpeg(dt: &str, subsec: Option<&str>) -> Vec<u8> {
+        let mut tiff = Vec::new();
+        tiff.extend_from_slice(b"II");
+        tiff.extend_from_slice(&42u16.to_le_bytes());
+        tiff.extend_from_slice(&8u32.to_le_bytes()); // IFD0 offset
+
+        // IFD0 with 1 entry: ExifIFD pointer (0x8769) -> offset 26
+        tiff.extend_from_slice(&1u16.to_le_bytes());
+        tiff.extend_from_slice(&0x8769u16.to_le_bytes());
+        tiff.extend_from_slice(&4u16.to_le_bytes()); // LONG
+        tiff.extend_from_slice(&1u32.to_le_bytes());
+        tiff.extend_from_slice(&26u32.to_le_bytes());
+        tiff.extend_from_slice(&0u32.to_le_bytes()); // next IFD
+
+        let mut dt_bytes = dt.as_bytes().to_vec();
+        dt_bytes.push(0);
+
+        let subsec_bytes = subsec.map(|s| {
+            let mut b = s.as_bytes().to_vec();
+            b.push(0);
+            b
+        });
+
+        let exif_entry_count = if subsec_bytes.is_some() { 2u16 } else { 1u16 };
+        let data_offset = 26u32 + 2 + u32::from(exif_entry_count) * 12 + 4;
+        tiff.extend_from_slice(&exif_entry_count.to_le_bytes());
+
+        // 0x9003 DateTimeOriginal
+        tiff.extend_from_slice(&0x9003u16.to_le_bytes());
+        tiff.extend_from_slice(&2u16.to_le_bytes());
+        tiff.extend_from_slice(&(dt_bytes.len() as u32).to_le_bytes());
+        tiff.extend_from_slice(&data_offset.to_le_bytes());
+
+        // 0x9291 SubSecTimeOriginal (optional)
+        if let Some(ref sb) = subsec_bytes {
+            tiff.extend_from_slice(&0x9291u16.to_le_bytes());
+            tiff.extend_from_slice(&2u16.to_le_bytes());
+            tiff.extend_from_slice(&(sb.len() as u32).to_le_bytes());
+            if sb.len() <= 4 {
+                let mut inline = [0u8; 4];
+                inline[..sb.len()].copy_from_slice(sb);
+                tiff.extend_from_slice(&inline);
+            } else {
+                let sb_off = data_offset + dt_bytes.len() as u32;
+                tiff.extend_from_slice(&sb_off.to_le_bytes());
+            }
+        }
+        tiff.extend_from_slice(&0u32.to_le_bytes()); // next IFD
+        tiff.extend_from_slice(&dt_bytes);
+        if let Some(ref sb) = subsec_bytes {
+            if sb.len() > 4 {
+                tiff.extend_from_slice(sb);
+            }
+        }
+
+        let app1_len = (2 + 6 + tiff.len()) as u16;
+        let mut jpeg = Vec::new();
+        jpeg.extend_from_slice(&[0xFF, 0xD8, 0xFF, 0xE1]);
+        jpeg.extend_from_slice(&app1_len.to_be_bytes());
+        jpeg.extend_from_slice(b"Exif\0\0");
+        jpeg.extend_from_slice(&tiff);
+        jpeg.extend_from_slice(&[0xFF, 0xD9]);
+        jpeg
+    }
+
+    #[test]
+    fn extracts_exif_subsec_time_original_normalized_to_millis() {
+        let cases = [
+            (Some("5"), "2026:05:01 12:00:00.500"),
+            (Some("05"), "2026:05:01 12:00:00.050"),
+            (Some("250"), "2026:05:01 12:00:00.250"),
+            (Some("9876"), "2026:05:01 12:00:00.987"),
+            (None, "2026:05:01 12:00:00"),
+            (Some("abc"), "2026:05:01 12:00:00"),
+        ];
+        for (subsec, expected) in cases {
+            let jpeg = build_synthetic_exif_subsec_jpeg("2026:05:01 12:00:00", subsec);
+            assert_eq!(
+                extract_exif_datetime_original_from_jpeg(&jpeg).as_deref(),
+                Some(expected),
+                "unexpected result for subsec={subsec:?}"
+            );
+        }
     }
 
     fn make_raw_test_candidate(
