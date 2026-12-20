@@ -38,3 +38,20 @@ jobs:
           key: ml-eyes
       - name: Run tests with ml-eyes feature
         run: cargo test --features ml-eyes --all-targets
+
+  test-layer2-ort:
+    name: Test with layer2-ort feature
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: layer2-ort
+      - name: Run clippy with layer2-ort feature
+        run: cargo clippy --features layer2-ort --all-targets -- -D warnings
+      - name: Run tests with layer2-ort feature
+        run: cargo test --features layer2-ort --all-targets

@@ -58,3 +58,9 @@ Verified directly from `opencv/opencv_zoo` at commit `48b10fa505aeb51fbd127fc60a
 ### Remaining Blocker Before Real ML Eye Detection
 1. Live `tract` execution against `face_detection_yunet_2023mar.onnx` (and secondary 6-point eye-landmark / EAR inference on the detected eye crops) requires a network environment where `tract-onnx` and the LFS `.onnx` binary can be fetched and tested.
 2. No `.onnx` weights are committed in the repository or downloaded at runtime/test-time.
+
+---
+
+## 5. Layer 2 (`layer2-ort`) Cross-Reference
+
+For the disabled-by-default Layer 2 face/eyelid/pose increment (using `ort` with `load-dynamic`, intra-burst median relative EAR deviation, IOD-normalised pose shift, and model hash provenance enforcement), see [`docs/SPEC_LAYER2_FACE_POSE.md`](SPEC_LAYER2_FACE_POSE.md).
