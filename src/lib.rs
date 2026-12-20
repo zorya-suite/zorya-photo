@@ -1,6 +1,7 @@
 pub mod csv_export;
 pub mod eyes;
 pub mod focus;
+pub mod lab_export;
 pub mod model;
 pub mod picks_export;
 pub mod raw_meta;
@@ -13,6 +14,10 @@ use std::path::Path;
 pub use csv_export::{
     escape_csv_field, render_selection_csv, write_selection_csv, CsvExportError,
     SELECTION_CSV_HEADER,
+};
+pub use lab_export::{
+    plan_lab_export_filename, run_lab_batch_export, validate_lab_prefix, write_lab_manifest,
+    LabBatchItem, LabBatchReport, LabExportError, LabExportMode, LabExportOptions, LabExportStatus,
 };
 pub use picks_export::{render_picks_list, write_picks_list, PicksExportError};
 

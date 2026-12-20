@@ -116,6 +116,18 @@ Sorting runs **after** favorites import and duplicate/burst grouping, so CLI hum
 - Surrounding whitespace and surrounding `"` quotes are trimmed, and duplicate entries are deduplicated.
 - **Override semantics:** Favorites apply after normal evaluation. Matched candidates receive `favorite: true`, and selection-rule rejects (`UnsupportedExtension`, `EmptyFile`, `BelowMinSize`, `AboveMaxSize`, `XmpFilterMismatch`, `BelowMinFocusScore`) are forced to `Keep` while preserving their original reasons in `overridden_rejection_reasons`. Candidates that could not be read (`UnreadableFile`) remain `Reject`. A missing or unreadable `--favorites` file fails immediately with a non-zero exit before any writes occur.
 
+## v0.2 Lab Batch Export (Increment 1)
+
+Opt-in, non-destructive batch export for `Keep` candidates in final sorted report order. See [`docs/SPEC_v0.2_LAB.md`](docs/SPEC_v0.2_LAB.md) for full specification and Reversa status.
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--lab-export-dir <DIR>` | *(none)* | Export kept photos into `<DIR>` atomically without overwriting existing files. |
+| `--lab-export-mode <MODE>` | `copy` | `copy` (byte-exact copy) or `preview-jpeg` (RAW embedded JPEG preview or `.jpg` copy). |
+| `--lab-prefix <PREFIX>` | *(none)* | Optional filename prefix (rejects `/`, `\`, `..`, `\0`; requires `--lab-export-dir`). |
+| `--lab-dry-run` | `false` | Plan destinations and counts without creating `<DIR>` or writing files. |
+| `--lab-manifest <FILE>` | *(none)* | Atomically write `LabBatchReport` JSON manifest with FNV-1a checksums (never overwrites). |
+
 ## License
 
 Dual-licensed under `MIT OR Apache-2.0`. See [`LICENSE-MIT`](LICENSE-MIT) and [`LICENSE-APACHE`](LICENSE-APACHE).

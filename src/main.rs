@@ -5,10 +5,31 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use zorya_photo::{
     apply_favorites, apply_sort, extract_raw_metadata_from_file, load_favorites_file,
-    plan_preview_export_path, render_selection_html_with_options, scan_and_select,
-    write_picks_list, write_selection_csv, write_selection_sidecars, SelectionCriteria,
-    SelectionDecision, SelectionReport, SortMode, ViewerOptions,
+    plan_preview_export_path, render_selection_html_with_options, run_lab_batch_export,
+    scan_and_select, validate_lab_prefix, write_lab_manifest, write_picks_list,
+    write_selection_csv, write_selection_sidecars, LabExportMode, LabExportOptions,
+    SelectionCriteria, SelectionDecision, SelectionReport, SortMode, ViewerOptions,
 };
+
+// PT-BR: Enum de CLI para selecionar o modo de exportação em lote do v0.2 Lab.
+// EN-GB: CLI enum selecting the v0.2 Lab batch export mode.
+// AI-CTX: Maps clap kebab-case flags directly onto library LabExportMode.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
+enum CliLabExportMode {
+    #[default]
+    Copy,
+    #[value(name = "preview-jpeg")]
+    PreviewJpeg,
+}
+
+impl From<CliLabExportMode> for LabExportMode {
+    fn from(mode: CliLabExportMode) -> Self {
+        match mode {
+            CliLabExportMode::Copy => Self::Copy,
+            CliLabExportMode::PreviewJpeg => Self::PreviewJpeg,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
 enum CliSortMode {
@@ -119,6 +140,29 @@ struct Cli {
     /// Sort order for the final report candidates (applied after favorites and burst grouping)
     #[arg(long, value_enum, default_value_t = CliSortMode::None, value_name = "MODE")]
     sort: CliSortMode,
+
+    // PT-BR: Flags opcionais do v0.2 Lab para exportação em lote não destrutiva de candidatos Keep.
+    // EN-GB: Opt-in v0.2 Lab flags for non-destructive batch export of Keep candidates.
+    // AI-CTX: Does not alter v0.1 defaults or SelectionReport JSON; never overwrites destination files.
+    /// Opt-in (v0.2 Lab): directory for non-destructive batch export of Keep candidates
+    #[arg(long, value_name = "DIR")]
+    lab_export_dir: Option<PathBuf>,
+
+    /// Opt-in (v0.2 Lab): batch export mode (copy or preview-jpeg)
+    #[arg(long, value_enum, default_value_t = CliLabExportMode::Copy, value_name = "MODE")]
+    lab_export_mode: CliLabExportMode,
+
+    /// Opt-in (v0.2 Lab): optional filename prefix for exported files (requires --lab-export-dir)
+    #[arg(long, value_name = "PREFIX")]
+    lab_prefix: Option<String>,
+
+    /// Opt-in (v0.2 Lab): plan batch export without creating output dir or writing files (requires --lab-export-dir)
+    #[arg(long)]
+    lab_dry_run: bool,
+
+    /// Opt-in (v0.2 Lab): write LabBatchReport JSON manifest atomically without overwriting (requires --lab-export-dir)
+    #[arg(long, value_name = "FILE")]
+    lab_manifest: Option<PathBuf>,
 }
 
 // PT-BR: Valida que `--min-focus-score` seja um número finito maior ou igual a 0.0.
@@ -158,6 +202,29 @@ fn main() -> ExitCode {
                 "error: --min-bytes ({}) cannot be greater than --max-bytes ({})",
                 cli.min_bytes, max_bytes
             );
+            return ExitCode::FAILURE;
+        }
+    }
+    // PT-BR: Valida flags do v0.2 Lab antes de varrer o diretório de entrada.
+    // EN-GB: Validate v0.2 Lab flags before scanning the input directory.
+    // AI-CTX: Fails fast on missing --lab-export-dir or unsafe --lab-prefix before any I/O occurs.
+    if cli.lab_export_dir.is_none() {
+        if cli.lab_dry_run {
+            eprintln!("error: --lab-dry-run requires --lab-export-dir");
+            return ExitCode::FAILURE;
+        }
+        if cli.lab_manifest.is_some() {
+            eprintln!("error: --lab-manifest requires --lab-export-dir");
+            return ExitCode::FAILURE;
+        }
+        if cli.lab_prefix.is_some() {
+            eprintln!("error: --lab-prefix requires --lab-export-dir");
+            return ExitCode::FAILURE;
+        }
+    }
+    if let Some(prefix) = cli.lab_prefix.as_deref() {
+        if let Err(err) = validate_lab_prefix(prefix) {
+            eprintln!("error: {err}");
             return ExitCode::FAILURE;
         }
     }
@@ -256,6 +323,39 @@ fn main() -> ExitCode {
         None
     };
 
+    // PT-BR: Executa o lote não destrutivo do v0.2 Lab e opcionalmente grava o manifesto JSON.
+    // EN-GB: Runs the non-destructive v0.2 Lab batch export and optionally writes the JSON manifest.
+    // AI-CTX: Keeps SelectionReport JSON output untouched when --json is passed.
+    let lab_result = if let Some(lab_dir) = cli.lab_export_dir.as_deref() {
+        let options = LabExportOptions {
+            output_dir: lab_dir.to_path_buf(),
+            mode: cli.lab_export_mode.into(),
+            prefix: cli.lab_prefix.clone(),
+            dry_run: cli.lab_dry_run,
+        };
+        let lab_report = match run_lab_batch_export(&report, &options) {
+            Ok(batch) => batch,
+            Err(err) => {
+                eprintln!("error running lab batch export: {err}");
+                return ExitCode::FAILURE;
+            }
+        };
+        let manifest_written = if let Some(manifest_path) = cli.lab_manifest.as_deref() {
+            match write_lab_manifest(&lab_report, manifest_path) {
+                Ok(count) => Some((manifest_path, count)),
+                Err(err) => {
+                    eprintln!("error writing lab manifest: {err}");
+                    return ExitCode::FAILURE;
+                }
+            }
+        } else {
+            None
+        };
+        Some((lab_report, manifest_written))
+    } else {
+        None
+    };
+
     if cli.json {
         match serde_json::to_string_pretty(&report) {
             Ok(json) => println!("{json}"),
@@ -304,6 +404,26 @@ fn main() -> ExitCode {
                 "Picks list written: {} ({count} picks)",
                 picks_path.display()
             );
+        }
+        if let Some((lab_report, manifest_written)) = lab_result {
+            let dry_run_tag = if lab_report.dry_run { ", dry-run" } else { "" };
+            println!(
+                "Lab batch export ({}{}): kept: {} | exported: {} | planned: {} | skipped-existing: {} | skipped-no-preview: {} | errors: {}",
+                lab_report.mode.as_str(),
+                dry_run_tag,
+                lab_report.total_kept,
+                lab_report.exported,
+                lab_report.planned,
+                lab_report.skipped_existing,
+                lab_report.skipped_no_preview,
+                lab_report.errors
+            );
+            if let Some((manifest_path, count)) = manifest_written {
+                println!(
+                    "Lab manifest written: {} ({count} items)",
+                    manifest_path.display()
+                );
+            }
         }
     }
 
