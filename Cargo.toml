@@ -9,6 +9,7 @@ description = "Minimal, deterministic photo selection and culling foundation"
 default = []
 ml-eyes = ["dep:tract-onnx"]
 layer2-ort = ["dep:ort"]
+retouch-ai-suggestions = []
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
