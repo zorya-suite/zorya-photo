@@ -652,3 +652,211 @@ fn cli_actionable_errors_for_invalid_paths_and_byte_bounds() {
         "expected byte bounds error, got: {bounds_stderr}"
     );
 }
+
+// PT-BR: Teste de aceitação ponta a ponta do v0.2 Lab (dry-run, cópia não destrutiva, manifesto e idempotência).
+// EN-GB: End-to-end acceptance test for v0.2 Lab (dry-run, non-destructive copy, manifest, and idempotency).
+// AI-CTX: Uses synthetic fixtures only and asserts byte-for-byte unchanged source files before and after all runs.
+#[test]
+fn cli_lab_batch_export_e2e_copy_manifest_and_non_destructive() {
+    let dir = TempTestDir::new("lab_e2e");
+    let src_dir = dir.path().join("src_photos");
+    let out_dir = dir.path().join("lab_out");
+    let manifest_path = dir.path().join("lab_manifest.json");
+    fs::create_dir_all(&src_dir).expect("create src_dir");
+
+    let jpeg_bytes = synthetic_8x8_jpeg(true);
+    let mut raw_bytes = b"SYNTH_CR3_HEADER".to_vec();
+    raw_bytes.extend_from_slice(&jpeg_bytes);
+    raw_bytes.extend_from_slice(b"SYNTH_CR3_TAIL");
+
+    fs::write(src_dir.join("alpha.jpg"), &jpeg_bytes).expect("write alpha.jpg");
+    fs::write(src_dir.join("bravo.cr3"), &raw_bytes).expect("write bravo.cr3");
+    fs::write(src_dir.join("ignore.txt"), b"not-a-photo").expect("write ignore.txt");
+
+    let snapshot_dir_bytes = |root: &Path| -> Vec<(String, Vec<u8>)> {
+        let mut entries = Vec::new();
+        for entry in fs::read_dir(root).expect("read dir") {
+            let entry = entry.expect("dir entry");
+            if entry.path().is_file() {
+                entries.push((
+                    entry.file_name().to_string_lossy().to_string(),
+                    fs::read(entry.path()).expect("read file bytes"),
+                ));
+            }
+        }
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        entries
+    };
+    let before = snapshot_dir_bytes(&src_dir);
+
+    // 1. Dry-run must not create out_dir and must report planned: 2.
+    let dry_out = Command::new(cli_bin())
+        .arg(&src_dir)
+        .arg("--lab-export-dir")
+        .arg(&out_dir)
+        .arg("--lab-prefix")
+        .arg("lab_")
+        .arg("--lab-dry-run")
+        .output()
+        .expect("run lab dry-run");
+    assert!(
+        dry_out.status.success(),
+        "dry-run failed: {}",
+        String::from_utf8_lossy(&dry_out.stderr)
+    );
+    assert!(
+        !out_dir.exists(),
+        "--lab-dry-run must not create --lab-export-dir"
+    );
+    let dry_stdout = String::from_utf8_lossy(&dry_out.stdout);
+    assert!(
+        dry_stdout.contains("planned: 2"),
+        "expected planned: 2, got: {dry_stdout}"
+    );
+
+    // 2. Real copy export + manifest writes only kept items with prefix and valid checksums.
+    let copy_out = Command::new(cli_bin())
+        .arg(&src_dir)
+        .arg("--lab-export-dir")
+        .arg(&out_dir)
+        .arg("--lab-prefix")
+        .arg("lab_")
+        .arg("--lab-manifest")
+        .arg(&manifest_path)
+        .output()
+        .expect("run lab copy export");
+    assert!(
+        copy_out.status.success(),
+        "copy export failed: {}",
+        String::from_utf8_lossy(&copy_out.stderr)
+    );
+    assert_eq!(fs::read(out_dir.join("lab_alpha.jpg")).unwrap(), jpeg_bytes);
+    assert_eq!(fs::read(out_dir.join("lab_bravo.cr3")).unwrap(), raw_bytes);
+    assert!(!out_dir.join("lab_ignore.txt").exists());
+
+    let manifest: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&manifest_path).expect("read manifest"))
+            .expect("parse manifest json");
+    assert_eq!(manifest["mode"], "copy");
+    assert_eq!(manifest["dry_run"], false);
+    assert_eq!(manifest["total_kept"], 2);
+    assert_eq!(manifest["exported"], 2);
+    assert_eq!(manifest["errors"], 0);
+    for item in manifest["items"].as_array().expect("items array") {
+        let hash = item["fnv1a_64"].as_str().expect("fnv1a_64 string");
+        assert!(hash.starts_with("0x") && hash.len() == 18);
+    }
+
+    // 3. Re-running into the same directory skips existing files without overwriting.
+    let rerun_out = Command::new(cli_bin())
+        .arg(&src_dir)
+        .arg("--lab-export-dir")
+        .arg(&out_dir)
+        .arg("--lab-prefix")
+        .arg("lab_")
+        .output()
+        .expect("run lab idempotent re-run");
+    assert!(rerun_out.status.success());
+    let rerun_stdout = String::from_utf8_lossy(&rerun_out.stdout);
+    assert!(
+        rerun_stdout.contains("exported: 0 | planned: 0 | skipped-existing: 2"),
+        "expected idempotent skip summary, got: {rerun_stdout}"
+    );
+
+    let after = snapshot_dir_bytes(&src_dir);
+    assert_eq!(
+        after, before,
+        "source photos directory must remain untouched"
+    );
+}
+
+// PT-BR: Verifica o modo preview-jpeg e os guardrails fail-fast das flags do v0.2 Lab na CLI.
+// EN-GB: Verifies preview-jpeg mode and fail-fast safety guards for v0.2 Lab CLI flags.
+// AI-CTX: Ensures invalid flag combinations, traversal prefixes, and manifest overwrites exit non-zero.
+#[test]
+fn cli_lab_batch_export_preview_jpeg_and_safety_guards() {
+    let dir = TempTestDir::new("lab_guards");
+    let src_dir = dir.path().join("src");
+    let out_dir = dir.path().join("previews");
+    fs::create_dir_all(&src_dir).expect("create src");
+
+    let jpeg_bytes = synthetic_8x8_jpeg(true);
+    let mut raw_bytes = b"SYNTH_CR3_HDR".to_vec();
+    raw_bytes.extend_from_slice(&jpeg_bytes);
+    raw_bytes.extend_from_slice(b"SYNTH_CR3_END");
+
+    fs::write(src_dir.join("raw.cr3"), &raw_bytes).expect("write raw.cr3");
+    fs::write(src_dir.join("direct.jpg"), &jpeg_bytes).expect("write direct.jpg");
+    fs::write(src_dir.join("noprev.dng"), b"no-jpeg-payload").expect("write noprev.dng");
+
+    let preview_out = Command::new(cli_bin())
+        .arg(&src_dir)
+        .arg("--lab-export-dir")
+        .arg(&out_dir)
+        .arg("--lab-export-mode")
+        .arg("preview-jpeg")
+        .output()
+        .expect("run preview-jpeg mode");
+    assert!(
+        preview_out.status.success(),
+        "preview-jpeg failed: {}",
+        String::from_utf8_lossy(&preview_out.stderr)
+    );
+    let preview_stdout = String::from_utf8_lossy(&preview_out.stdout);
+    assert!(
+        preview_stdout
+            .contains("exported: 2 | planned: 0 | skipped-existing: 0 | skipped-no-preview: 1"),
+        "unexpected preview summary: {preview_stdout}"
+    );
+    assert_eq!(
+        fs::read(out_dir.join("raw_preview.jpg")).unwrap(),
+        jpeg_bytes
+    );
+    assert_eq!(
+        fs::read(out_dir.join("direct_preview.jpg")).unwrap(),
+        jpeg_bytes
+    );
+
+    // Guard: --lab-dry-run without --lab-export-dir
+    let dry_no_dir = Command::new(cli_bin())
+        .arg(&src_dir)
+        .arg("--lab-dry-run")
+        .output()
+        .expect("run --lab-dry-run without dir");
+    assert!(!dry_no_dir.status.success());
+
+    // Guard: --lab-manifest without --lab-export-dir
+    let manifest_no_dir = Command::new(cli_bin())
+        .arg(&src_dir)
+        .arg("--lab-manifest")
+        .arg(dir.path().join("m.json"))
+        .output()
+        .expect("run --lab-manifest without dir");
+    assert!(!manifest_no_dir.status.success());
+
+    // Guard: traversal prefix rejected
+    let bad_prefix = Command::new(cli_bin())
+        .arg(&src_dir)
+        .arg("--lab-export-dir")
+        .arg(dir.path().join("out_bad"))
+        .arg("--lab-prefix")
+        .arg("../bad")
+        .output()
+        .expect("run bad prefix");
+    assert!(!bad_prefix.status.success());
+
+    // Guard: manifest refuses overwrite and preserves sentinel bytes
+    let existing_manifest = dir.path().join("existing.json");
+    let sentinel = b"keep-existing-manifest";
+    fs::write(&existing_manifest, sentinel).expect("write sentinel");
+    let overwrite_out = Command::new(cli_bin())
+        .arg(&src_dir)
+        .arg("--lab-export-dir")
+        .arg(&out_dir)
+        .arg("--lab-manifest")
+        .arg(&existing_manifest)
+        .output()
+        .expect("run manifest overwrite");
+    assert!(!overwrite_out.status.success());
+    assert_eq!(fs::read(&existing_manifest).unwrap(), sentinel);
+}
