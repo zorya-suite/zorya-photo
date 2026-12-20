@@ -9,7 +9,7 @@ See [`docs/SPEC_v0.1.md`](docs/SPEC_v0.1.md) for the v0.1 foundation specificati
 ## Capabilities
 
 - **Read-only RAW metadata extraction** (`src/raw_meta.rs`): Extracts the largest valid embedded JPEG preview, EXIF `DateTimeOriginal` (falling back to `DateTime`) from the preview's APP1 segment, embedded XMP packets, and matching `<stem>.xmp` sidecars (case-insensitive; sidecar summary takes precedence over embedded XMP). No RAW sensor/Bayer decoding is performed.
-- **Deterministic selection** (`src/selector.rs`): Evaluates allowed extensions (`jpg`, `jpeg`, `png`, `cr3`, `dng`, `tif`, `tiff` by default), byte size bounds, unreadable files, and optional XMP filters (`--min-rating`, `--require-label`, `--require-subject`).
+- **Deterministic selection** (`src/selector.rs`): Evaluates allowed extensions (`jpg`, `jpeg`, `png`, `cr3`, `dng`, `tif`, `tiff` by default), byte size bounds, unreadable files, optional XMP filters (`--min-rating`, `--require-label`, `--require-subject`), and optional focus score threshold (`--min-focus-score`).
 - **Focus & face-region scoring** (`src/focus.rs`): Decodes embedded JPEG previews to grayscale luma (`zune-jpeg`) to compute a Laplacian-variance `focus_score` and per-face `face_focus_scores` when `mwg-rs:Regions` face rectangles are present in XMP.
 - **Report-only grouping** (`src/selector.rs`):
   - **Duplicate groups**: Groups `>= 2` candidates sharing the same embedded preview FNV-1a 64-bit hash and byte length.
@@ -52,6 +52,7 @@ Enables `TractEyeAnalyzer` via `tract-onnx` (default builds have zero ML depende
 | `--min-rating <N>` | *(none)* | Minimum inclusive effective XMP rating required to keep (accepts negative numbers). |
 | `--require-label <LABEL>` | *(none)* | Required effective XMP label (trimmed, ASCII case-insensitive). |
 | `--require-subject <SUBJECT>` | *(none)* | Required effective XMP subject/keyword (trimmed, ASCII case-insensitive). |
+| `--min-focus-score <SCORE>` | *(none)* | Minimum inclusive Laplacian-variance focus score required to keep (finite number `>= 0.0`); candidates below threshold or lacking a computed `focus_score` fail with `BelowMinFocusScore`. |
 | `--export-previews <DIR>` | *(none)* | Write extracted embedded JPEG previews to `<DIR>/<stem>_preview.jpg` (creates `<DIR>` if missing; never overwrites existing files). |
 | `--viewer-html <FILE>` | *(none)* | Write a self-contained static HTML contact sheet to `<FILE>`. |
 | `--write-selection-xmp` | `false` | Opt-in: atomically write `<stem>.xmp` sidecars next to candidates with selection decision and reasons. |
@@ -73,8 +74,8 @@ Sorting runs **after** favorites import and duplicate/burst grouping, so CLI hum
 
 ## Outputs
 
-- **Human summary** *(default)*: Prints `Scanned | Kept | Rejected | Duplicate groups | Burst groups`, one line per candidate with `[KEEP]`/`[REJECT]` and metadata tags (`favorite` / `favorite override`, preview size, focus, `exif_dt`, faces, XMP summary), plus summary lines for `--favorites`, `--write-selection-xmp`, `--export-previews`, `--viewer-html`, and `--selection-csv` when enabled.
-- **JSON report (`--json`)**: Pretty-prints `SelectionReport` containing `total_scanned`, `kept`, `rejected`, `duplicate_group_count`, `duplicate_groups`, `burst_group_count`, `burst_groups`, optional `favorites` (`favorites_entries`, `favorites_matched`, `favorites_unmatched`), optional `selection_xmp_write` (`written`, `overwritten`, `skipped_existing`, `skipped_backup_exists`, `errors`, `error_details`), and `items` (`candidate`, `decision`, optional `overridden_rejection_reasons`).
+- **Human summary** *(default)*: Prints `Scanned | Kept | Rejected | Duplicate groups | Burst groups`, a `Rejection reasons: ...` breakdown line when any candidate is rejected, one line per candidate with `[KEEP]`/`[REJECT]` and metadata tags (`favorite` / `favorite override`, preview size, focus, `exif_dt`, faces, XMP summary), plus summary lines for `--favorites`, `--write-selection-xmp`, `--export-previews`, `--viewer-html`, and `--selection-csv` when enabled.
+- **JSON report (`--json`)**: Pretty-prints `SelectionReport` containing `total_scanned`, `kept`, `rejected`, optional `rejection_reason_counts` (omitted when empty), `duplicate_group_count`, `duplicate_groups`, `burst_group_count`, `burst_groups`, optional `favorites` (`favorites_entries`, `favorites_matched`, `favorites_unmatched`), optional `selection_xmp_write` (`written`, `overwritten`, `skipped_existing`, `skipped_backup_exists`, `errors`, `error_details`), and `items` (`candidate`, `decision`, optional `overridden_rejection_reasons`).
 - **CSV export (`--selection-csv <FILE>`)**: RFC 4180 minimal quoting with LF line endings and exact header:
   ```text
   file_name,path,decision,rejection_reasons,rating,label,focus_score,exif_datetime_original,favorite
@@ -98,7 +99,7 @@ Sorting runs **after** favorites import and duplicate/burst grouping, so CLI hum
 - Blank lines and `#` comment lines are ignored.
 - Lines containing a comma use only the first CSV field (RFC 4180 quoted first fields supported), so `--selection-csv` output can be reused directly as `--favorites` input.
 - Surrounding whitespace and surrounding `"` quotes are trimmed, and duplicate entries are deduplicated.
-- **Override semantics:** Favorites apply after normal evaluation. Matched candidates receive `favorite: true`, and selection-rule rejects (`UnsupportedExtension`, `EmptyFile`, `BelowMinSize`, `AboveMaxSize`, `XmpFilterMismatch`) are forced to `Keep` while preserving their original reasons in `overridden_rejection_reasons`. Candidates that could not be read (`UnreadableFile`) remain `Reject`. A missing or unreadable `--favorites` file fails immediately with a non-zero exit before any writes occur.
+- **Override semantics:** Favorites apply after normal evaluation. Matched candidates receive `favorite: true`, and selection-rule rejects (`UnsupportedExtension`, `EmptyFile`, `BelowMinSize`, `AboveMaxSize`, `XmpFilterMismatch`, `BelowMinFocusScore`) are forced to `Keep` while preserving their original reasons in `overridden_rejection_reasons`. Candidates that could not be read (`UnreadableFile`) remain `Reject`. A missing or unreadable `--favorites` file fails immediately with a non-zero exit before any writes occur.
 
 ## License
 
