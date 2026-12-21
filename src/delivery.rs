@@ -580,6 +580,7 @@ h1 {{ margin: 0; font-size: 1.35rem; }}\n\
 .stat {{ background: #171b22; border: 1px solid #262b36; border-radius: 6px; padding: 6px 10px; color: #b4bac6; }}\n\
 .controls {{ display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }}\n\
 .controls input, .controls select, .controls button {{ background: #171b22; color: #e6e8ec; border: 1px solid #323948; border-radius: 6px; padding: 6px 10px; font-size: 0.9rem; }}\n\
+a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible {{ outline: 2px solid #93c5fd; outline-offset: 2px; }}\n\
 .controls button {{ cursor: pointer; }}\n\
 .controls button.primary {{ background: #163b29; border-color: #225c40; color: #6ee7b7; font-weight: 600; }}\n\
 .grid {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 16px; }}\n\
