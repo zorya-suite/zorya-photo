@@ -456,8 +456,14 @@ fn input_over_cap_and_output_over_cap_are_refused() {
         api_key_env_var: None,
         records_inputs_outputs: false,
     };
+    let out_limits = HttpTransportLimits {
+        connect_timeout: Duration::from_secs(2),
+        read_timeout: Duration::from_secs(2),
+        max_input_bytes: 4096,
+        max_output_bytes: 64,
+    };
     let out_provider =
-        OpenAiCompatibleHttpProvider::with_limits(out_cfg, limits).expect("out provider");
+        OpenAiCompatibleHttpProvider::with_limits(out_cfg, out_limits).expect("out provider");
     let small_req = sample_request(ContentClassification::Synthetic, None);
     let err = out_provider
         .complete_with_authz(&small_req, None, |_| None)
