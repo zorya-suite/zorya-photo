@@ -1150,6 +1150,10 @@ pub fn render_layer2_report_text(report: &Layer2BurstReport) -> String {
         report.original_files_untouched,
         report.ort_feature_compiled
     );
+    let _ = writeln!(
+        out,
+        "Notice: Automated/ML-assisted face and pose evaluation (local-only; no user data sent for model training; requires human review)."
+    );
     let _ = writeln!(out, "Runtime status: {:?}", report.runtime_status);
     let _ = writeln!(
         out,

@@ -90,6 +90,7 @@ h2 { margin: 22px 0 12px 0; font-size: 1.05rem; color: #d1d6e0; }\n\
 .stat { background: #171b22; border: 1px solid #262b36; border-radius: 6px; padding: 6px 10px; color: #b4bac6; }\n\
 .controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }\n\
 .controls input, .controls select { background: #171b22; color: #e6e8ec; border: 1px solid #323948; border-radius: 6px; padding: 6px 10px; font-size: 0.9rem; }\n\
+.controls input:focus-visible, .controls select:focus-visible { outline: 2px solid #93c5fd; outline-offset: 2px; }\n\
 .controls input[type=\"search\"] { min-width: 220px; flex: 1 1 240px; max-width: 360px; }\n\
 .fav-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 0.9rem; color: #e6e8ec; cursor: pointer; }\n\
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 16px; }\n\

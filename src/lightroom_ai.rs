@@ -620,6 +620,10 @@ pub fn render_lightroom_ai_report_text(report: &LightroomAiReport) -> String {
         report.skipped_no_preview,
         report.errors
     );
+    let _ = writeln!(
+        out,
+        "Notice: Automated deterministic photometric proposals (no external AI training; requires human review)."
+    );
     for item in &report.items {
         let _ = writeln!(out, "  [{:?}] {}", item.status, item.file_name);
         for rationale in &item.rationales {
