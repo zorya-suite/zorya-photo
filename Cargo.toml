@@ -10,7 +10,7 @@ default = []
 ml-eyes = ["dep:tract-onnx"]
 layer2-ort = ["dep:ort"]
 retouch-ai-suggestions = []
-ai-provider = []
+ai-provider = ["dep:ureq"]
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
@@ -19,4 +19,5 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "1"
 tract-onnx = { version = "0.23.11", optional = true }
+ureq = { version = "3", optional = true, default-features = false, features = ["rustls"] }
 zune-jpeg = "0.5"
