@@ -18,11 +18,14 @@ pub mod viewer;
 use std::path::Path;
 
 pub use ai_provider::{
-    check_egress_policy, dispatch_text_request, is_ai_provider_feature_enabled, redact_secret,
-    validate_endpoint_url, validate_env_var_name as validate_ai_provider_env_var_name,
-    AiProviderConfig, AiProviderError, AiTextProvider, BatchEgressAuthorization,
-    ContentClassification, ProviderMode, ResolvedAuth, SyntheticTextRequest, SyntheticTextResponse,
-    AI_PROVIDER_FEATURE_NAME,
+    check_egress_policy, dispatch_text_request, is_ai_provider_feature_enabled, is_loopback_host,
+    redact_secret, resolve_chat_completions_url, validate_endpoint_url,
+    validate_env_var_name as validate_ai_provider_env_var_name, AiProviderConfig, AiProviderError,
+    AiTextProvider, BatchEgressAuthorization, ContentClassification, EnvSecretProvider,
+    HttpTransportLimits, OpenAiCompatibleHttpProvider, ProviderMode, ResolvedAuth, SecretProvider,
+    SyntheticTextRequest, SyntheticTextResponse, AI_PROVIDER_FEATURE_NAME,
+    DEFAULT_CONNECT_TIMEOUT_MS, DEFAULT_MAX_INPUT_BYTES, DEFAULT_MAX_OUTPUT_BYTES,
+    DEFAULT_READ_TIMEOUT_MS,
 };
 pub use burst_cull::{
     analyze_layer1_frames, compute_dhash_64, compute_edge_signature, compute_luma_histogram,
