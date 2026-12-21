@@ -29,6 +29,10 @@ jobs:
         run: cargo clippy --features retouch-ai-suggestions --all-targets -- -D warnings
       - name: Run tests with retouch-ai-suggestions feature
         run: cargo test --features retouch-ai-suggestions --all-targets
+      - name: Run clippy with ai-provider feature
+        run: cargo clippy --features ai-provider --all-targets -- -D warnings
+      - name: Run tests with ai-provider feature
+        run: cargo test --features ai-provider --all-targets
 
   test-ml-eyes:
     name: Test with ml-eyes feature

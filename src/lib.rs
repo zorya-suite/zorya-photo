@@ -1,3 +1,4 @@
+pub mod ai_provider;
 pub mod burst_cull;
 pub mod csv_export;
 pub mod delivery;
@@ -16,6 +17,13 @@ pub mod viewer;
 
 use std::path::Path;
 
+pub use ai_provider::{
+    check_egress_policy, dispatch_text_request, is_ai_provider_feature_enabled, redact_secret,
+    validate_endpoint_url, validate_env_var_name as validate_ai_provider_env_var_name,
+    AiProviderConfig, AiProviderError, AiTextProvider, BatchEgressAuthorization,
+    ContentClassification, ProviderMode, ResolvedAuth, SyntheticTextRequest, SyntheticTextResponse,
+    AI_PROVIDER_FEATURE_NAME,
+};
 pub use burst_cull::{
     analyze_layer1_frames, compute_dhash_64, compute_edge_signature, compute_luma_histogram,
     compute_phash_64, downsample_luma_area, edge_cosine_similarity,
