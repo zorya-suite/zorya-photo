@@ -2,10 +2,12 @@
 // EN-GB: Hermetic integration tests (zero network, zero real secrets) for the pluggable AI contract.
 // AI-CTX: Verifies default-off gate, fail-closed auth, egress guard, and canary secret redaction.
 
+#[cfg(feature = "ai-provider")]
+use zorya_photo::BatchEgressAuthorization;
 use zorya_photo::{
     dispatch_text_request, is_ai_provider_feature_enabled, AiProviderConfig, AiProviderError,
-    AiTextProvider, BatchEgressAuthorization, ContentClassification, ProviderMode, ResolvedAuth,
-    SyntheticTextRequest, SyntheticTextResponse,
+    AiTextProvider, ContentClassification, ProviderMode, ResolvedAuth, SyntheticTextRequest,
+    SyntheticTextResponse,
 };
 
 const CANARY_SECRET: &str = "ZORYA_INTEGRATION_CANARY_9999_DO_NOT_LEAK";
