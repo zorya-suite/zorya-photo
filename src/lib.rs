@@ -43,10 +43,11 @@ pub use csv_export::{
     SELECTION_CSV_HEADER,
 };
 pub use delivery::{
-    render_client_gallery_html, render_selections_json, run_delivery_export, strip_jpeg_metadata,
+    parse_selections_json, render_client_gallery_html, render_selections_json, run_delivery_export,
+    strip_jpeg_metadata, validate_selections_manifest, verify_selection_item_checksum,
     DeliveryError, DeliveryExportItem, DeliveryItemStatus, DeliveryOptions, DeliveryReport,
-    DeliverySelectionItem, MetadataStripError, SelectionsManifest, StrippedJpeg,
-    DEFAULT_GALLERY_TITLE, SELECTIONS_SCHEMA_VERSION,
+    DeliverySelectionItem, MetadataStripError, SelectionsManifest, SelectionsValidationError,
+    StrippedJpeg, DEFAULT_GALLERY_TITLE, SELECTIONS_SCHEMA_VERSION,
 };
 pub use lab_export::{
     plan_lab_export_filename, run_lab_batch_export, validate_lab_prefix, write_lab_manifest,

@@ -299,6 +299,193 @@ pub fn render_selections_json(manifest: &SelectionsManifest) -> Result<String, D
     Ok(json)
 }
 
+// PT-BR: Erros de validação do contrato de handoff de seleções (`zorya.selections.v1`).
+// EN-GB: Validation errors for the selection handoff contract (`zorya.selections.v1`).
+// AI-CTX: Enforces strict schema version, count invariants, unique IDs, safe relative paths, FNV-1a checksum format, and rating bounds.
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum SelectionsValidationError {
+    #[error("malformed or truncated selections JSON: {0}")]
+    InvalidJson(String),
+    #[error("unsupported selections schema_version: expected `{expected}`, got `{actual}`")]
+    UnsupportedSchemaVersion {
+        expected: &'static str,
+        actual: String,
+    },
+    #[error("total_items mismatch: declared {declared}, actual {actual}")]
+    TotalItemsMismatch { declared: usize, actual: usize },
+    #[error("selected_count mismatch: declared {declared}, actual {actual}")]
+    SelectedCountMismatch { declared: usize, actual: usize },
+    #[error("invalid item id at index {index}: {reason}")]
+    InvalidItemId { index: usize, reason: &'static str },
+    #[error("duplicate item id in selections manifest: `{id}`")]
+    DuplicateItemId { id: String },
+    #[error("unsafe or invalid path in `{field}` for item `{id}`")]
+    UnsafePath { id: String, field: &'static str },
+    #[error("invalid fnv1a_64 checksum format for item `{id}`")]
+    InvalidChecksum { id: String },
+    #[error("rating out of range (-1..=5) for item `{id}`: {rating}")]
+    RatingOutOfRange { id: String, rating: i8 },
+    #[error("non-finite focus_score for item `{id}`")]
+    NonFiniteFocusScore { id: String },
+}
+
+// PT-BR: Verifica se um nome ou caminho relativo é seguro (sem caminho absoluto, traversal `..`, barra invertida ou NUL).
+// EN-GB: Checks whether a filename or relative path is safe (no absolute path, `..` traversal, backslash, or NUL).
+// AI-CTX: Prevents host-path leakage and directory traversal in imported client selection manifests.
+fn is_safe_relative_path(value: &str, allow_subdir: bool) -> bool {
+    if value.is_empty()
+        || value.starts_with('/')
+        || value.contains('\\')
+        || value.contains('\0')
+        || value.contains(':')
+    {
+        return false;
+    }
+    if !allow_subdir && value.contains('/') {
+        return false;
+    }
+    value
+        .split('/')
+        .all(|seg| !seg.is_empty() && seg != "." && seg != "..")
+}
+
+// PT-BR: Valida formato hexadecimal de checksum FNV-1a 64 bits (`0x` seguido de 16 dígitos hexadecimais).
+// EN-GB: Validates 64-bit FNV-1a hexadecimal checksum format (`0x` followed by 16 hex digits).
+// AI-CTX: Matches format!("{:#018x}", fnv1a_64(bytes)) produced by run_delivery_export.
+fn is_valid_fnv1a_64_hex(value: &str) -> bool {
+    let Some(hex) = value.strip_prefix("0x") else {
+        return false;
+    };
+    hex.len() == 16 && hex.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+// PT-BR: Valida todos os invariantes de contrato de um `SelectionsManifest` (`zorya.selections.v1`).
+// EN-GB: Validates all contract invariants of a `SelectionsManifest` (`zorya.selections.v1`).
+// AI-CTX: Rejects wrong schema_version, count mismatches, empty/duplicate IDs, unsafe paths, malformed checksums, and out-of-range ratings.
+pub fn validate_selections_manifest(
+    manifest: &SelectionsManifest,
+) -> Result<(), SelectionsValidationError> {
+    if manifest.schema_version != SELECTIONS_SCHEMA_VERSION {
+        return Err(SelectionsValidationError::UnsupportedSchemaVersion {
+            expected: SELECTIONS_SCHEMA_VERSION,
+            actual: manifest.schema_version.clone(),
+        });
+    }
+    if manifest.total_items != manifest.items.len() {
+        return Err(SelectionsValidationError::TotalItemsMismatch {
+            declared: manifest.total_items,
+            actual: manifest.items.len(),
+        });
+    }
+    let actual_selected = manifest
+        .items
+        .iter()
+        .filter(|item| item.client_selected)
+        .count();
+    if manifest.selected_count != actual_selected {
+        return Err(SelectionsValidationError::SelectedCountMismatch {
+            declared: manifest.selected_count,
+            actual: actual_selected,
+        });
+    }
+
+    let mut seen_ids = HashSet::with_capacity(manifest.items.len());
+    for (index, item) in manifest.items.iter().enumerate() {
+        if item.id.trim().is_empty() {
+            return Err(SelectionsValidationError::InvalidItemId {
+                index,
+                reason: "id must not be empty or whitespace",
+            });
+        }
+        if !item
+            .id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        {
+            return Err(SelectionsValidationError::InvalidItemId {
+                index,
+                reason: "id must contain only ASCII alphanumeric, '-', or '_'",
+            });
+        }
+        if !seen_ids.insert(item.id.as_str()) {
+            return Err(SelectionsValidationError::DuplicateItemId {
+                id: item.id.clone(),
+            });
+        }
+        if !is_safe_relative_path(&item.filename, false) {
+            return Err(SelectionsValidationError::UnsafePath {
+                id: item.id.clone(),
+                field: "filename",
+            });
+        }
+        if !is_safe_relative_path(&item.relative_path, true) {
+            return Err(SelectionsValidationError::UnsafePath {
+                id: item.id.clone(),
+                field: "relative_path",
+            });
+        }
+        if !is_safe_relative_path(&item.source_filename, false) {
+            return Err(SelectionsValidationError::UnsafePath {
+                id: item.id.clone(),
+                field: "source_filename",
+            });
+        }
+        if let Some(checksum) = item.fnv1a_64.as_deref() {
+            if !is_valid_fnv1a_64_hex(checksum) {
+                return Err(SelectionsValidationError::InvalidChecksum {
+                    id: item.id.clone(),
+                });
+            }
+        }
+        if let Some(rating) = item.rating {
+            if !(-1..=5).contains(&rating) {
+                return Err(SelectionsValidationError::RatingOutOfRange {
+                    id: item.id.clone(),
+                    rating,
+                });
+            }
+        }
+        if let Some(score) = item.focus_score {
+            if !score.is_finite() {
+                return Err(SelectionsValidationError::NonFiniteFocusScore {
+                    id: item.id.clone(),
+                });
+            }
+        }
+    }
+
+    Ok(())
+}
+
+// PT-BR: Faz parsing e validação estrita de um payload JSON `zorya.selections.v1`.
+// EN-GB: Parses and strictly validates a `zorya.selections.v1` JSON payload.
+// AI-CTX: Safe import boundary for client selection handoff payloads; fails closed on malformed or invalid data.
+pub fn parse_selections_json(input: &str) -> Result<SelectionsManifest, SelectionsValidationError> {
+    let manifest: SelectionsManifest = serde_json::from_str(input)
+        .map_err(|err| SelectionsValidationError::InvalidJson(err.to_string()))?;
+    validate_selections_manifest(&manifest)?;
+    Ok(manifest)
+}
+
+// PT-BR: Verifica se os bytes de um arquivo exportado correspondem ao checksum `fnv1a_64` declarado no item.
+// EN-GB: Verifies whether exported file bytes match the item's declared `fnv1a_64` checksum.
+// AI-CTX: Returns Err(InvalidChecksum) on malformed hex, Ok(false) on missing or mismatched digest, Ok(true) on exact match.
+pub fn verify_selection_item_checksum(
+    item: &DeliverySelectionItem,
+    file_bytes: &[u8],
+) -> Result<bool, SelectionsValidationError> {
+    let Some(expected) = item.fnv1a_64.as_deref() else {
+        return Ok(false);
+    };
+    if !is_valid_fnv1a_64_hex(expected) {
+        return Err(SelectionsValidationError::InvalidChecksum {
+            id: item.id.clone(),
+        });
+    }
+    let actual = format!("{:#018x}", fnv1a_64(file_bytes));
+    Ok(expected.eq_ignore_ascii_case(&actual))
+}
+
 // PT-BR: Renderiza a galeria estática local de seleção do cliente (HTML/CSS/JS sem recursos externos).
 // EN-GB: Renders the local static client-selection gallery (self-contained HTML/CSS/JS, zero external assets).
 // AI-CTX: Works directly via file:// with no server or deployment; exports updated zorya.selections.v1 JSON via Blob.
