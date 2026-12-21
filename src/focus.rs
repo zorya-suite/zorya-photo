@@ -124,11 +124,24 @@ pub fn decode_jpeg_to_rgb(jpeg_bytes: &[u8]) -> Option<(Vec<u8>, usize, usize)> 
     if width == 0 || height == 0 {
         return None;
     }
-    let expected_len = width.checked_mul(height)?.checked_mul(3)?;
-    if rgb.len() != expected_len {
-        return None;
+    let pixel_count = width.checked_mul(height)?;
+    let expected_rgb_len = pixel_count.checked_mul(3)?;
+    if rgb.len() == expected_rgb_len {
+        Some((rgb, width, height))
+    } else if rgb.len() == pixel_count {
+        // PT-BR: Expande JPEGs em tons de cinza (1 canal) para buffer RGB de 3 canais.
+        // EN-GB: Expands 1-channel grayscale JPEGs into a 3-channel RGB buffer.
+        // AI-CTX: Matches retouch::decode_jpeg_to_rgb so Lightroom AI handles grayscale previews cleanly.
+        let mut expanded = Vec::with_capacity(expected_rgb_len);
+        for v in rgb {
+            expanded.push(v);
+            expanded.push(v);
+            expanded.push(v);
+        }
+        Some((expanded, width, height))
+    } else {
+        None
     }
-    Some((rgb, width, height))
 }
 
 /// Decodes an embedded JPEG byte stream to 8-bit grayscale (`ColorSpace::Luma`)
@@ -306,6 +319,22 @@ mod tests {
         assert_eq!(textured_focus.width, 8);
         assert_eq!(textured_focus.height, 8);
         assert!(textured_focus.score > flat_focus.score);
+    }
+
+    // PT-BR: Garante que decode_jpeg_to_rgb expanda JPEGs em tons de cinza para RGB de 3 canais.
+    // EN-GB: Ensures decode_jpeg_to_rgb expands 1-channel grayscale JPEGs into 3-channel RGB.
+    // AI-CTX: Regression test for bug uncovered during synthetic E2E validation with Lightroom AI.
+    #[test]
+    fn decodes_grayscale_jpeg_to_rgb_by_expanding_luma() {
+        let textured_jpeg = synthetic_8x8_grayscale_jpeg(&[0x2B]);
+        let (rgb, width, height) =
+            decode_jpeg_to_rgb(&textured_jpeg).expect("grayscale JPEG should expand to RGB");
+        assert_eq!((width, height), (8, 8));
+        assert_eq!(rgb.len(), 8 * 8 * 3);
+        for px in rgb.as_chunks::<3>().0 {
+            assert_eq!(px[0], px[1]);
+            assert_eq!(px[1], px[2]);
+        }
     }
 
     #[test]
