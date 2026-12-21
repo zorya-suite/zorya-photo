@@ -808,47 +808,23 @@ pub trait RetouchSuggestionProvider {
 
 // PT-BR: Valida que o nome da variável de ambiente não é uma chave secreta colada diretamente.
 // EN-GB: Validates that an environment variable name is valid and not a pasted raw secret key.
-// AI-CTX: Rejects common raw token prefixes (sk-, AIza, ghp_, Bearer).
+// AI-CTX: Delegates to ai_provider::validate_env_var_name so rejected raw secrets are never echoed.
 pub fn validate_env_var_name(name: &str) -> Result<(), RetouchError> {
-    if name.is_empty() {
-        return Err(RetouchError::InvalidCredentialConfig(String::from(
-            "environment variable name must not be empty",
-        )));
-    }
-    let forbidden_prefixes = ["sk-", "AIza", "ghp_", "Bearer ", "bearer "];
-    if forbidden_prefixes.iter().any(|p| name.starts_with(p)) {
-        return Err(RetouchError::InvalidCredentialConfig(String::from(
-            "raw API key detected; pass an environment variable name only",
-        )));
-    }
-    let mut chars = name.chars();
-    let first = chars.next().unwrap_or('\0');
-    if !(first.is_ascii_uppercase() || first == '_') {
-        return Err(RetouchError::InvalidCredentialConfig(format!(
-            "invalid env var name '{name}': must start with A-Z or '_'"
-        )));
-    }
-    if !chars.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_') {
-        return Err(RetouchError::InvalidCredentialConfig(format!(
-            "invalid env var name '{name}': allowed characters are A-Z, 0-9, '_'"
-        )));
-    }
-    Ok(())
+    crate::ai_provider::validate_env_var_name(name)
+        .map_err(|err| RetouchError::InvalidCredentialConfig(err.to_string()))
 }
 
-// PT-BR: Permite apenas endpoints de loopback local para IA local (sem saída de rede).
-// EN-GB: Allows only loopback endpoints for local AI (no external network egress).
-// AI-CTX: Accepts http://127.0.0.1, http://localhost, and http://[::1].
+// PT-BR: Permite apenas endpoints de loopback local para IA local (sem saída de rede nem spoofing de prefixo).
+// EN-GB: Allows only loopback endpoints for local AI (no external network egress or prefix spoofing).
+// AI-CTX: Uses ai_provider::validate_endpoint_url in LocalLoopback mode to reject host spoofing (e.g. 127.0.0.1.evil.invalid) and embedded credentials.
 pub fn validate_local_endpoint_url(url: &str) -> Result<(), RetouchError> {
-    let ok = url.starts_with("http://127.0.0.1")
-        || url.starts_with("http://localhost")
-        || url.starts_with("http://[::1]");
-    if !ok {
+    if !url.starts_with("http://") {
         return Err(RetouchError::InvalidCredentialConfig(String::from(
             "local AI endpoint must use loopback http://127.0.0.1, http://localhost, or http://[::1]",
         )));
     }
-    Ok(())
+    crate::ai_provider::validate_endpoint_url(crate::ai_provider::ProviderMode::LocalLoopback, url)
+        .map_err(|err| RetouchError::InvalidCredentialConfig(err.to_string()))
 }
 
 // PT-BR: Valida que o caminho do cofre local é absoluto e não aponta para `.git` ou traversal `..`.
