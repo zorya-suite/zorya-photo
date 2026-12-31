@@ -4,6 +4,7 @@ pub mod csv_export;
 pub mod delivery;
 pub mod eyes;
 pub mod focus;
+pub mod handoff;
 pub mod lab_export;
 pub mod layer2_face_pose;
 pub mod lightroom_ai;
@@ -48,6 +49,11 @@ pub use delivery::{
     DeliveryError, DeliveryExportItem, DeliveryItemStatus, DeliveryOptions, DeliveryReport,
     DeliverySelectionItem, MetadataStripError, SelectionsManifest, SelectionsValidationError,
     StrippedJpeg, DEFAULT_GALLERY_TITLE, SELECTIONS_SCHEMA_VERSION,
+};
+pub use handoff::{
+    build_handoff_outputs, validate_and_build_handoff, validate_handoff_json,
+    validate_handoff_manifest, HandoffOutput, HandoffRejectionEntry, HandoffRejectionReport,
+    HandoffValidationError, HANDOFF_REJECTION_REPORT_VERSION,
 };
 pub use lab_export::{
     plan_lab_export_filename, run_lab_batch_export, validate_lab_prefix, write_lab_manifest,
