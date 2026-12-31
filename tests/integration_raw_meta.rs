@@ -735,3 +735,56 @@ fn cli_viewer_html_writes_self_contained_contact_sheet_without_mutating_sources(
         );
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn scan_and_select_ignores_symlinked_raw_and_sidecar_xmp_outside_root() {
+    use std::os::unix::fs::symlink;
+
+    let temp = TempTestDir::new("symlink_isolation");
+    let root = temp.path().join("root");
+    let outside = temp.path().join("outside");
+    fs::create_dir_all(&root).expect("create root dir");
+    fs::create_dir_all(&outside).expect("create outside dir");
+
+    let outside_raw = outside.join("secret.dng");
+    let outside_raw_bytes = synthetic_jpeg(b"outside-secret-preview");
+    fs::write(&outside_raw, &outside_raw_bytes).expect("write outside raw");
+
+    let outside_xmp = outside.join("secret.xmp");
+    let outside_xmp_bytes =
+        br#"<x:xmpmeta><rdf:Description xmp:Rating="5" xmp:Label="LeakedSecret"/></x:xmpmeta>"#;
+    fs::write(&outside_xmp, outside_xmp_bytes).expect("write outside xmp");
+
+    // Legitimate RAW inside root paired with a symlinked .xmp pointing outside.
+    let valid_raw = root.join("safe.CR3");
+    let valid_raw_bytes = b"synthetic-safe-raw-no-embedded-xmp".to_vec();
+    fs::write(&valid_raw, &valid_raw_bytes).expect("write safe raw");
+    symlink(&outside_xmp, root.join("safe.xmp")).expect("create sidecar symlink");
+
+    // Symlinked RAW inside root pointing outside.
+    symlink(&outside_raw, root.join("escaped.dng")).expect("create raw symlink");
+
+    let report = scan_and_select(&root, &SelectionCriteria::default())
+        .expect("scan_and_select should succeed safely");
+
+    assert_eq!(report.total_scanned, 1);
+    let safe_item = &report.items[0].candidate;
+    assert_eq!(safe_item.file_name, "safe.CR3");
+    assert_eq!(safe_item.sidecar_xmp, None);
+    assert_eq!(safe_item.sidecar_xmp_summary, None);
+
+    // Outside synthetic files remain untouched.
+    assert_eq!(
+        fs::read(&outside_raw).expect("read outside raw"),
+        outside_raw_bytes
+    );
+    assert_eq!(
+        fs::read(&outside_xmp).expect("read outside xmp"),
+        outside_xmp_bytes
+    );
+    assert_eq!(
+        fs::read(&valid_raw).expect("read valid raw"),
+        valid_raw_bytes
+    );
+}
