@@ -40,8 +40,8 @@ pub use burst_cull::{
     DEFAULT_MIN_EDGE_SIMILARITY, DEFAULT_MIN_HISTOGRAM_SIMILARITY,
 };
 pub use csv_export::{
-    escape_csv_field, render_selection_csv, write_selection_csv, CsvExportError,
-    SELECTION_CSV_HEADER,
+    escape_csv_field, neutralize_csv_formula, render_selection_csv, write_selection_csv,
+    CsvExportError, SELECTION_CSV_HEADER,
 };
 pub use delivery::{
     parse_selections_json, render_client_gallery_html, render_selections_json, run_delivery_export,
@@ -85,7 +85,9 @@ pub use lightroom_ai::{
     LightroomAiConfig, LightroomAiError, LightroomAiItem, LightroomAiItemStatus, LightroomAiReport,
     LightroomDevelopSettings, PhotometricStats, LIGHTROOM_AI_VERSION,
 };
-pub use picks_export::{render_picks_list, write_picks_list, PicksExportError};
+pub use picks_export::{
+    render_picks_list, try_render_picks_list, write_picks_list, PicksExportError,
+};
 
 #[cfg(feature = "ml-eyes")]
 pub use eyes::TractEyeAnalyzer;
