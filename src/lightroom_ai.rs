@@ -4,7 +4,7 @@
 
 use crate::focus::decode_jpeg_to_rgb;
 use crate::model::PhotoCandidate;
-use crate::raw_meta::extract_raw_metadata_from_file;
+use crate::raw_meta::{escape_xml, extract_raw_metadata_from_file};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -67,6 +67,9 @@ pub enum LightroomAiError {
         #[source]
         source: std::io::Error,
     },
+
+    #[error("invalid XMP packet: {0}")]
+    InvalidXmp(String),
 
     #[error("JSON serialization error: {0}")]
     Json(#[from] serde_json::Error),
@@ -352,8 +355,9 @@ pub fn build_lightroom_crs_xmp_packet(
     settings: &LightroomDevelopSettings,
     decision_label: Option<&str>,
 ) -> String {
+    let crs_version = escape_xml(&settings.crs_version);
     let label_attr = decision_label
-        .map(|l| format!(" zorya:decision=\"{l}\""))
+        .map(|l| format!(" zorya:decision=\"{}\"", escape_xml(l)))
         .unwrap_or_default();
     format!(
         "<?xpacket begin=\"\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n\
@@ -362,7 +366,7 @@ pub fn build_lightroom_crs_xmp_packet(
     <rdf:Description rdf:about=\"\"\n\
       xmlns:crs=\"http://ns.adobe.com/camera-raw-settings/1.0/\"\n\
       xmlns:zorya=\"http://ns.zorya-suite.org/photo/1.0/\"\n\
-      crs:Version=\"{}\"\n\
+      crs:Version=\"{crs_version}\"\n\
       crs:HasSettings=\"True\"\n\
       crs:Exposure2012=\"{:+.2}\"\n\
       crs:Contrast2012=\"{}\"\n\
@@ -376,7 +380,6 @@ pub fn build_lightroom_crs_xmp_packet(
   </rdf:RDF>\n\
 </x:xmpmeta>\n\
 <?xpacket end=\"w\"?>\n",
-        settings.crs_version,
         settings.exposure_2012,
         settings.contrast_2012,
         settings.highlights_2012,
@@ -386,6 +389,41 @@ pub fn build_lightroom_crs_xmp_packet(
         settings.temperature_delta,
         settings.tint_delta,
     )
+}
+
+// PT-BR: Valida estruturalmente um pacote XMP `crs:*` gerado em modo dry-run sem tocar catálogo.
+// EN-GB: Structurally validates a generated `crs:*` XMP packet in dry-run mode without touching any catalog.
+// AI-CTX: Rejects missing xpacket markers, missing namespaces, missing HasSettings, or `.lrcat` references.
+pub fn validate_lightroom_crs_xmp_packet(xmp: &str) -> Result<(), LightroomAiError> {
+    let trimmed = xmp.trim();
+    if !trimmed.starts_with("<?xpacket begin=") || !trimmed.ends_with("<?xpacket end=\"w\"?>") {
+        return Err(LightroomAiError::InvalidXmp(String::from(
+            "missing xpacket begin/end wrapper",
+        )));
+    }
+    const REQUIRED_FRAGMENTS: &[&str] = &[
+        "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">",
+        "<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">",
+        "xmlns:crs=\"http://ns.adobe.com/camera-raw-settings/1.0/\"",
+        "xmlns:zorya=\"http://ns.zorya-suite.org/photo/1.0/\"",
+        "crs:HasSettings=\"True\"",
+        "crs:Exposure2012=",
+        "</rdf:RDF>",
+        "</x:xmpmeta>",
+    ];
+    for fragment in REQUIRED_FRAGMENTS {
+        if !trimmed.contains(fragment) {
+            return Err(LightroomAiError::InvalidXmp(format!(
+                "missing required XMP fragment: {fragment}"
+            )));
+        }
+    }
+    if trimmed.to_ascii_lowercase().contains(".lrcat") {
+        return Err(LightroomAiError::InvalidXmp(String::from(
+            "XMP packet must not reference a Lightroom Classic catalog (.lrcat)",
+        )));
+    }
+    Ok(())
 }
 
 static LR_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
