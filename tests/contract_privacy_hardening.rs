@@ -750,14 +750,24 @@ fn static_secret_and_client_path_audit_over_repo_files() {
 
     let key_prefixes = [
         (concat!("sk", "-"), 20usize),
+        (concat!("sk_live", "_"), 16usize),
+        (concat!("sk_test", "_"), 16usize),
         (concat!("nvapi", "-"), 20usize),
         (concat!("AI", "za"), 20usize),
         (concat!("ghp", "_"), 20usize),
         (concat!("gho", "_"), 20usize),
+        (concat!("github_pat", "_"), 20usize),
+        (concat!("xoxb", "-"), 20usize),
+        (concat!("xoxp", "-"), 20usize),
         (concat!("AK", "IA"), 16usize),
+        (concat!("AS", "IA"), 16usize),
     ];
-    let private_key_marker = concat!("-----BEGIN ", "PRIVATE KEY-----");
-    let rsa_key_marker = concat!("-----BEGIN RSA ", "PRIVATE KEY-----");
+    let private_key_markers = [
+        concat!("-----BEGIN ", "PRIVATE KEY-----"),
+        concat!("-----BEGIN RSA ", "PRIVATE KEY-----"),
+        concat!("-----BEGIN OPENSSH ", "PRIVATE KEY-----"),
+        concat!("-----BEGIN EC ", "PRIVATE KEY-----"),
+    ];
     let client_path_markers = [
         concat!("/Users/", "pedro/Pictures"),
         concat!("/Users/", "pedro/Photos"),
@@ -767,16 +777,25 @@ fn static_secret_and_client_path_audit_over_repo_files() {
     ];
 
     for file in files {
+        let rel = file.strip_prefix(&manifest_dir).unwrap_or(&file);
+        let file_name = file.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        assert!(
+            file_name != ".env" && !(file_name.starts_with(".env.") && file_name != ".env.example"),
+            "unexpected environment secret file present: {}",
+            rel.display()
+        );
+
         let Ok(content) = fs::read_to_string(&file) else {
             continue;
         };
-        let rel = file.strip_prefix(&manifest_dir).unwrap_or(&file);
 
-        assert!(
-            !content.contains(private_key_marker) && !content.contains(rsa_key_marker),
-            "private key material found in {}",
-            rel.display()
-        );
+        for marker in &private_key_markers {
+            assert!(
+                !content.contains(marker),
+                "private key material found in {}",
+                rel.display()
+            );
+        }
 
         for marker in &client_path_markers {
             assert!(
@@ -806,4 +825,29 @@ fn static_secret_and_client_path_audit_over_repo_files() {
             }
         }
     }
+}
+
+// PT-BR: Garante que `Cargo.toml` mantém `default = []` e nenhuma feature de IA/ML é habilitada por padrão.
+// EN-GB: Ensures `Cargo.toml` keeps `default = []` so no AI/ML feature is enabled by default.
+// AI-CTX: Guards against accidental default-on opt-in regressions for ai-provider, retouch-ai-suggestions, ml-eyes, or layer2-ort.
+#[test]
+fn cargo_toml_keeps_ai_feature_gates_off_by_default() {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let cargo_toml = fs::read_to_string(manifest_dir.join("Cargo.toml")).expect("read Cargo.toml");
+
+    let default_line = cargo_toml
+        .lines()
+        .map(str::trim)
+        .find(|line| line.starts_with("default") && line.contains('='))
+        .expect("Cargo.toml must declare default features explicitly");
+    assert_eq!(
+        default_line, "default = []",
+        "Cargo.toml default features must remain empty: found `{default_line}`"
+    );
+
+    #[cfg(not(feature = "ai-provider"))]
+    assert!(
+        !zorya_photo::is_ai_provider_feature_enabled(),
+        "ai-provider must report disabled under default build"
+    );
 }
