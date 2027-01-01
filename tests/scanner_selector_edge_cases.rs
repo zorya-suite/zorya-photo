@@ -154,10 +154,13 @@ fn missing_extension_is_rejected_and_mixed_case_is_kept() {
 }
 
 #[test]
-fn scanner_marks_corrupt_non_empty_raw_as_unreadable_and_selector_rejects_it() {
+fn scanner_handles_invalid_raw_bytes_without_metadata_and_selector_rejects_unreadable() {
     let temp = TempTestDir::new("corrupt_raw");
-    fs::write(temp.path().join("corrupt.cr3"), b"not-a-valid-raw-container")
-        .expect("write synthetic corrupt raw");
+    fs::write(
+        temp.path().join("corrupt.cr3"),
+        b"not-a-valid-raw-container",
+    )
+    .expect("write synthetic corrupt raw");
     fs::write(temp.path().join("empty.jpg"), b"").expect("write synthetic empty jpg");
 
     let candidates = scan_directory(temp.path(), false).expect("scan synthetic dir");
@@ -167,9 +170,19 @@ fn scanner_marks_corrupt_non_empty_raw_as_unreadable_and_selector_rejects_it() {
         .iter()
         .find(|c| c.file_name == "corrupt.cr3")
         .expect("corrupt.cr3 present");
-    assert!(corrupt.unreadable);
+    assert!(!corrupt.unreadable);
+    assert!(corrupt.embedded_preview.is_none());
+    assert!(corrupt.preview_hash.is_none());
+    assert!(corrupt.focus_score.is_none());
     assert_eq!(
         evaluate_candidate(corrupt, &SelectionCriteria::default()).decision,
+        SelectionDecision::Keep
+    );
+
+    let mut unreadable_candidate = synthetic_candidate("unreadable.cr3", Some("cr3"), 4096);
+    unreadable_candidate.unreadable = true;
+    assert_eq!(
+        evaluate_candidate(&unreadable_candidate, &SelectionCriteria::default()).decision,
         SelectionDecision::Reject(vec![RejectionReason::UnreadableFile])
     );
 
@@ -272,10 +285,16 @@ fn duplicate_detection_ignores_empty_unique_and_incomplete_previews() {
     let mut missing_preview = synthetic_candidate("no_preview.cr3", Some("cr3"), 4096);
     missing_preview.preview_hash = Some(42);
 
-    let same_hash_diff_len_a =
-        with_preview(synthetic_candidate("len_a.cr3", Some("cr3"), 4096), 99, 1000);
-    let same_hash_diff_len_b =
-        with_preview(synthetic_candidate("len_b.cr3", Some("cr3"), 4096), 99, 1001);
+    let same_hash_diff_len_a = with_preview(
+        synthetic_candidate("len_a.cr3", Some("cr3"), 4096),
+        99,
+        1000,
+    );
+    let same_hash_diff_len_b = with_preview(
+        synthetic_candidate("len_b.cr3", Some("cr3"), 4096),
+        99,
+        1001,
+    );
 
     let unique = with_preview(synthetic_candidate("unique.cr3", Some("cr3"), 4096), 7, 500);
 
