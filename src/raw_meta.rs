@@ -5,11 +5,17 @@ use crate::model::{
 };
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::io::{self, ErrorKind, Read, Write};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static TEMP_WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Maximum bytes read from a single RAW file during metadata extraction (256 MiB).
+pub const MAX_RAW_META_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Maximum bytes read from a single `.xmp` sidecar file (16 MiB).
+pub const MAX_SIDECAR_XMP_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Known camera RAW file extensions checked for embedded preview and XMP metadata.
 pub const RAW_EXTENSIONS: &[&str] = &[
@@ -95,16 +101,102 @@ pub fn is_raw_extension(ext: &str) -> bool {
     RAW_EXTENSIONS.contains(&normalized.as_str())
 }
 
+fn has_path_traversal_or_nul(path: &Path) -> bool {
+    let raw = path.as_os_str().as_encoded_bytes();
+    if raw.is_empty() || raw.contains(&0) {
+        return true;
+    }
+    if path
+        .components()
+        .any(|component| matches!(component, Component::ParentDir))
+    {
+        return true;
+    }
+    raw.windows(3).any(|w| w == b"..\\") || raw.ends_with(b"\\..")
+}
+
+fn is_regular_non_symlink(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| {
+        let ft = meta.file_type();
+        ft.is_file() && !ft.is_symlink()
+    })
+}
+
+fn open_isolated_regular_file_read_only(path: &Path) -> io::Result<File> {
+    if has_path_traversal_or_nul(path) {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            "path traversal or invalid path rejected",
+        ));
+    }
+
+    let sym_meta = fs::symlink_metadata(path)?;
+    let ft = sym_meta.file_type();
+    if ft.is_symlink() {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            "symlink rejected for isolated metadata read",
+        ));
+    }
+    if !ft.is_file() {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            "expected regular file for isolated metadata read",
+        ));
+    }
+
+    let file = File::open(path)?;
+    let file_meta = file.metadata()?;
+    if !file_meta.is_file() {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            "opened target is not a regular file",
+        ));
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if sym_meta.dev() != file_meta.dev() || sym_meta.ino() != file_meta.ino() {
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                "target file changed during open (possible symlink swap)",
+            ));
+        }
+    }
+
+    Ok(file)
+}
+
+fn read_bounded(file: File, max_bytes: u64) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    let limit = max_bytes.saturating_add(1);
+    file.take(limit).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(io::Error::new(
+            ErrorKind::InvalidData,
+            format!("file exceeds isolated read limit of {max_bytes} bytes"),
+        ));
+    }
+    Ok(bytes)
+}
+
 /// Locates a matching `<stem>.xmp` sidecar file in the same directory as `raw_path`,
 /// using exact `<stem>.xmp` first and falling back to case-insensitive stem and `.xmp`
 /// extension matching.
+///
+/// Rejects paths containing traversal segments (`..`), NUL bytes, and symlink targets.
 #[must_use]
 pub fn find_sidecar_xmp_path(raw_path: &Path) -> Option<std::path::PathBuf> {
+    if has_path_traversal_or_nul(raw_path) {
+        return None;
+    }
+
     let stem = raw_path.file_stem()?.to_str()?;
     let parent = raw_path.parent()?;
 
     let exact = raw_path.with_extension("xmp");
-    if exact.is_file() {
+    if is_regular_non_symlink(&exact) {
         return Some(exact);
     }
 
@@ -113,10 +205,12 @@ pub fn find_sidecar_xmp_path(raw_path: &Path) -> Option<std::path::PathBuf> {
     let mut matches: Vec<std::path::PathBuf> = entries
         .filter_map(Result::ok)
         .filter_map(|entry| {
-            let candidate = entry.path();
-            if !candidate.is_file() {
+            // entry.file_type() does not follow symlinks.
+            let ft = entry.file_type().ok()?;
+            if !ft.is_file() || ft.is_symlink() {
                 return None;
             }
+            let candidate = entry.path();
             let cand_ext = candidate.extension()?.to_str()?;
             if normalize_extension(cand_ext) != "xmp" {
                 return None;
@@ -136,7 +230,9 @@ pub fn find_sidecar_xmp_path(raw_path: &Path) -> Option<std::path::PathBuf> {
 
 /// Loads and parses a matching `<stem>.xmp` sidecar file strictly read-only (`File::open`).
 ///
-/// Returns empty `SidecarXmpMetadata` (`None` fields) if no sidecar exists, or if it is
+/// Rejects path traversal (`..`), NUL bytes, symlinks, non-regular files, sidecars that
+/// resolve outside `raw_path`'s parent directory, and files larger than [`MAX_SIDECAR_XMP_BYTES`].
+/// Returns empty `SidecarXmpMetadata` (`None` fields) if no valid sidecar exists, or if it is
 /// empty, unreadable, or invalid UTF-8.
 #[must_use]
 pub fn extract_sidecar_xmp_for_raw(raw_path: &Path) -> SidecarXmpMetadata {
@@ -144,13 +240,31 @@ pub fn extract_sidecar_xmp_for_raw(raw_path: &Path) -> SidecarXmpMetadata {
         return SidecarXmpMetadata::default();
     };
 
-    let Ok(mut file) = File::open(&sidecar_path) else {
+    let Some(parent) = raw_path.parent() else {
         return SidecarXmpMetadata::default();
     };
-    let mut bytes = Vec::new();
-    if file.read_to_end(&mut bytes).is_err() {
+    let parent_dir = if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
+    };
+
+    let (Ok(canon_parent), Ok(canon_sidecar)) = (
+        fs::canonicalize(parent_dir),
+        fs::canonicalize(&sidecar_path),
+    ) else {
+        return SidecarXmpMetadata::default();
+    };
+    if canon_sidecar.parent() != Some(canon_parent.as_path()) {
         return SidecarXmpMetadata::default();
     }
+
+    let Ok(file) = open_isolated_regular_file_read_only(&sidecar_path) else {
+        return SidecarXmpMetadata::default();
+    };
+    let Ok(bytes) = read_bounded(file, MAX_SIDECAR_XMP_BYTES) else {
+        return SidecarXmpMetadata::default();
+    };
     let Ok(text) = String::from_utf8(bytes) else {
         return SidecarXmpMetadata::default();
     };
@@ -168,11 +282,46 @@ pub fn extract_sidecar_xmp_for_raw(raw_path: &Path) -> SidecarXmpMetadata {
 
 /// Extracts an embedded JPEG preview and embedded XMP packet from a file opened strictly read-only.
 ///
-/// No RAW sensor decoding or file mutation is performed.
+/// Rejects path traversal (`..`), NUL bytes, symlinks, non-regular files, and files larger than
+/// [`MAX_RAW_META_BYTES`]. No RAW sensor decoding or file mutation is performed.
 pub fn extract_raw_metadata_from_file(path: &Path) -> std::io::Result<RawMetadata> {
-    let mut file = File::open(path)?;
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
+    let file = open_isolated_regular_file_read_only(path)?;
+    let bytes = read_bounded(file, MAX_RAW_META_BYTES)?;
+    Ok(extract_raw_metadata_from_bytes(&bytes))
+}
+
+/// Extracts metadata from `path` strictly confined within `root`.
+///
+/// Rejects path traversal (`..`), NUL bytes, symlinks, non-regular files, paths that resolve
+/// outside `root`, and files larger than [`MAX_RAW_META_BYTES`].
+pub fn extract_raw_metadata_from_file_in_root(
+    root: &Path,
+    path: &Path,
+) -> std::io::Result<RawMetadata> {
+    if has_path_traversal_or_nul(root) || has_path_traversal_or_nul(path) {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            "path traversal or invalid path rejected",
+        ));
+    }
+
+    let canon_root = fs::canonicalize(root)?;
+    let candidate = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        root.join(path)
+    };
+
+    let file = open_isolated_regular_file_read_only(&candidate)?;
+    let canon_candidate = fs::canonicalize(&candidate)?;
+    if !canon_candidate.starts_with(&canon_root) {
+        return Err(io::Error::new(
+            ErrorKind::PermissionDenied,
+            "path escapes configured root directory",
+        ));
+    }
+
+    let bytes = read_bounded(file, MAX_RAW_META_BYTES)?;
     Ok(extract_raw_metadata_from_bytes(&bytes))
 }
 
@@ -711,10 +860,14 @@ fn unescape_xml_entities(input: &str) -> String {
 
 /// Builds a safe, deterministic `<stem>_preview.jpg` filename from `source_path`.
 ///
-/// Any path separators or NUL bytes in the stem are replaced with `_` so the
-/// resulting filename is always a single relative path component.
+/// Rejects paths containing traversal segments (`..`) or NUL bytes, and replaces any
+/// path separators or NUL bytes in the stem with `_` so the resulting filename is always
+/// a single relative path component.
 #[must_use]
 pub fn preview_export_filename(source_path: &Path) -> Option<String> {
+    if has_path_traversal_or_nul(source_path) {
+        return None;
+    }
     let raw_stem = source_path.file_stem()?.to_string_lossy();
     let sanitized: String = raw_stem
         .chars()
@@ -727,15 +880,25 @@ pub fn preview_export_filename(source_path: &Path) -> Option<String> {
     if trimmed.is_empty() {
         return None;
     }
-    Some(format!("{trimmed}_preview.jpg"))
+    let filename = format!("{trimmed}_preview.jpg");
+    let mut components = Path::new(&filename).components();
+    match (components.next(), components.next()) {
+        (Some(Component::Normal(_)), None) => Some(filename),
+        _ => None,
+    }
 }
 
 /// Plans the destination path inside `output_dir` for an exported preview.
+///
+/// Rejects traversal segments (`..`) or NUL bytes in either `source_path` or `output_dir`.
 #[must_use]
 pub fn plan_preview_export_path(
     source_path: &Path,
     output_dir: &Path,
 ) -> Option<std::path::PathBuf> {
+    if has_path_traversal_or_nul(output_dir) {
+        return None;
+    }
     preview_export_filename(source_path).map(|name| output_dir.join(name))
 }
 
@@ -1017,6 +1180,10 @@ pub fn write_sidecar_xmp_atomic(
     xmp_content: &str,
     overwrite: bool,
 ) -> Result<(), XmpWriteError> {
+    if has_path_traversal_or_nul(sidecar_path) {
+        return Err(XmpWriteError::InvalidTargetPath(sidecar_path.to_path_buf()));
+    }
+
     let ext = sidecar_path
         .extension()
         .and_then(|e| e.to_str())
@@ -1035,10 +1202,24 @@ pub fn write_sidecar_xmp_atomic(
         _ => Path::new("."),
     };
 
-    if !overwrite && sidecar_path.exists() {
-        return Err(XmpWriteError::TargetAlreadyExists(
-            sidecar_path.to_path_buf(),
-        ));
+    match fs::symlink_metadata(sidecar_path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(XmpWriteError::InvalidTargetPath(sidecar_path.to_path_buf()));
+            }
+            if !overwrite {
+                return Err(XmpWriteError::TargetAlreadyExists(
+                    sidecar_path.to_path_buf(),
+                ));
+            }
+        }
+        Err(err) if err.kind() == ErrorKind::NotFound => {}
+        Err(source) => {
+            return Err(XmpWriteError::Io {
+                path: sidecar_path.to_path_buf(),
+                source,
+            });
+        }
     }
 
     let seq = TEMP_WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -1091,7 +1272,7 @@ pub fn write_sidecar_xmp_for_raw_atomic(
     xmp_content: &str,
     overwrite: bool,
 ) -> Result<PathBuf, XmpWriteError> {
-    if raw_path.file_stem().is_none() {
+    if has_path_traversal_or_nul(raw_path) || raw_path.file_stem().is_none() {
         return Err(XmpWriteError::InvalidTargetPath(raw_path.to_path_buf()));
     }
     let sidecar_path = raw_path.with_extension("xmp");
@@ -1203,11 +1384,14 @@ enum BackupError {
 }
 
 fn backup_existing_sidecar(existing_path: &Path, backup_path: &Path) -> Result<(), BackupError> {
-    let mut src = File::open(existing_path).map_err(BackupError::Io)?;
-    let mut existing_bytes = Vec::new();
-    src.read_to_end(&mut existing_bytes)
-        .map_err(BackupError::Io)?;
-    drop(src);
+    if has_path_traversal_or_nul(backup_path) {
+        return Err(BackupError::Io(io::Error::new(
+            ErrorKind::InvalidInput,
+            "path traversal or invalid backup path rejected",
+        )));
+    }
+    let src = open_isolated_regular_file_read_only(existing_path).map_err(BackupError::Io)?;
+    let existing_bytes = read_bounded(src, MAX_SIDECAR_XMP_BYTES).map_err(BackupError::Io)?;
 
     let mut bak_file = match OpenOptions::new()
         .write(true)
@@ -2190,5 +2374,191 @@ mod tests {
         assert_eq!(fs::read(&new_raw).expect("read new raw"), new_raw_bytes);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn blocks_path_traversal_and_nul_across_raw_meta_apis() {
+        let traversal_paths = [
+            Path::new(""),
+            Path::new(".."),
+            Path::new("../secret.dng"),
+            Path::new("sub/../secret.dng"),
+            Path::new("..\\secret.dng"),
+            Path::new("dir\\.."),
+            Path::new("shot\0.dng"),
+        ];
+
+        for bad in traversal_paths {
+            assert!(
+                extract_raw_metadata_from_file(bad).is_err(),
+                "extract_raw_metadata_from_file must reject {bad:?}"
+            );
+            assert!(
+                find_sidecar_xmp_path(bad).is_none(),
+                "find_sidecar_xmp_path must reject {bad:?}"
+            );
+            assert_eq!(
+                extract_sidecar_xmp_for_raw(bad),
+                SidecarXmpMetadata::default(),
+                "extract_sidecar_xmp_for_raw must return empty for {bad:?}"
+            );
+            assert_eq!(
+                preview_export_filename(bad),
+                None,
+                "preview_export_filename must reject {bad:?}"
+            );
+            assert_eq!(
+                plan_preview_export_path(bad, Path::new("/tmp/out")),
+                None,
+                "plan_preview_export_path must reject source {bad:?}"
+            );
+            assert_eq!(
+                plan_preview_export_path(Path::new("/tmp/shot.CR3"), bad),
+                None,
+                "plan_preview_export_path must reject output_dir {bad:?}"
+            );
+            assert!(
+                matches!(
+                    write_sidecar_xmp_for_raw_atomic(bad, "<x:xmpmeta/>", false),
+                    Err(XmpWriteError::InvalidTargetPath(_))
+                ),
+                "write_sidecar_xmp_for_raw_atomic must reject {bad:?}"
+            );
+        }
+
+        let bad_xmp = Path::new("sub/../secret.xmp");
+        assert!(matches!(
+            write_sidecar_xmp_atomic(bad_xmp, "<x:xmpmeta/>", true),
+            Err(XmpWriteError::InvalidTargetPath(_))
+        ));
+    }
+
+    #[test]
+    fn extract_raw_metadata_from_file_in_root_enforces_confinement() {
+        let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let base = std::env::temp_dir().join(format!(
+            "zorya_photo_root_confine_{}_{}",
+            std::process::id(),
+            seq
+        ));
+        let root = base.join("root");
+        let outside = base.join("outside");
+        fs::create_dir_all(root.join("nested")).expect("create root/nested");
+        fs::create_dir_all(&outside).expect("create outside");
+
+        let jpeg = synthetic_jpeg(b"confined-preview");
+        let inside_rel = Path::new("nested/shot.dng");
+        let inside_abs = root.join(inside_rel);
+        fs::write(&inside_abs, &jpeg).expect("write inside raw");
+
+        let outside_abs = outside.join("secret.dng");
+        fs::write(&outside_abs, synthetic_jpeg(b"outside-secret")).expect("write outside raw");
+
+        // Relative and absolute paths inside root succeed.
+        let meta_rel =
+            extract_raw_metadata_from_file_in_root(&root, inside_rel).expect("relative inside ok");
+        assert_eq!(meta_rel.jpeg_preview.expect("preview").bytes, jpeg);
+
+        let meta_abs =
+            extract_raw_metadata_from_file_in_root(&root, &inside_abs).expect("absolute inside ok");
+        assert_eq!(meta_abs.jpeg_preview.expect("preview").bytes, jpeg);
+
+        // Traversal and absolute escape fail.
+        let err_rel =
+            extract_raw_metadata_from_file_in_root(&root, Path::new("../outside/secret.dng"))
+                .expect_err("traversal must fail");
+        assert_eq!(err_rel.kind(), ErrorKind::InvalidInput);
+
+        let err_abs = extract_raw_metadata_from_file_in_root(&root, &outside_abs)
+            .expect_err("absolute outside path must fail");
+        assert_eq!(err_abs.kind(), ErrorKind::PermissionDenied);
+
+        // Directory target fails.
+        assert!(extract_raw_metadata_from_file_in_root(&root, Path::new("nested")).is_err());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn read_bounded_rejects_oversized_files() {
+        let path = temp_file_path("bounded_limit");
+        fs::write(&path, vec![b'A'; 64]).expect("write synthetic bytes");
+
+        let ok_file = File::open(&path).expect("open");
+        assert_eq!(read_bounded(ok_file, 64).expect("exact limit ok").len(), 64);
+
+        let too_big_file = File::open(&path).expect("open");
+        let err = read_bounded(too_big_file, 63).expect_err("exceeding limit must fail");
+        assert_eq!(err.kind(), ErrorKind::InvalidData);
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlinks_for_raw_read_sidecar_and_atomic_write() {
+        use std::os::unix::fs::symlink;
+
+        let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let base = std::env::temp_dir().join(format!(
+            "zorya_photo_symlink_block_{}_{}",
+            std::process::id(),
+            seq
+        ));
+        let root = base.join("root");
+        let outside = base.join("outside");
+        fs::create_dir_all(&root).expect("create root");
+        fs::create_dir_all(&outside).expect("create outside");
+
+        let outside_raw = outside.join("secret.dng");
+        fs::write(&outside_raw, synthetic_jpeg(b"secret-raw-preview")).expect("write outside raw");
+        let outside_xmp = outside.join("secret.xmp");
+        let outside_xmp_bytes =
+            br#"<x:xmpmeta><rdf:Description xmp:Rating="5" xmp:Label="Secret"/></x:xmpmeta>"#;
+        fs::write(&outside_xmp, outside_xmp_bytes).expect("write outside xmp");
+
+        // Symlinked RAW file rejected by both direct and root-confined reads.
+        let raw_link = root.join("linked.dng");
+        symlink(&outside_raw, &raw_link).expect("create raw symlink");
+        assert!(extract_raw_metadata_from_file(&raw_link).is_err());
+        assert!(extract_raw_metadata_from_file_in_root(&root, &raw_link).is_err());
+
+        // Symlinked exact .xmp sidecar rejected.
+        let real_raw = root.join("exact_shot.CR3");
+        fs::write(&real_raw, b"synthetic-raw").expect("write real raw");
+        let exact_xmp_link = root.join("exact_shot.xmp");
+        symlink(&outside_xmp, &exact_xmp_link).expect("create exact xmp symlink");
+        assert_eq!(find_sidecar_xmp_path(&real_raw), None);
+        assert_eq!(
+            extract_sidecar_xmp_for_raw(&real_raw),
+            SidecarXmpMetadata::default()
+        );
+
+        // Symlinked case-insensitive fallback .XMP sidecar rejected.
+        let ci_raw = root.join("case_shot.CR3");
+        fs::write(&ci_raw, b"synthetic-raw").expect("write ci raw");
+        let ci_xmp_link = root.join("CASE_SHOT.XMP");
+        symlink(&outside_xmp, &ci_xmp_link).expect("create ci xmp symlink");
+        assert_eq!(find_sidecar_xmp_path(&ci_raw), None);
+        assert_eq!(
+            extract_sidecar_xmp_for_raw(&ci_raw),
+            SidecarXmpMetadata::default()
+        );
+
+        // Atomic write refuses symlink target and leaves outside target unchanged.
+        assert!(matches!(
+            write_sidecar_xmp_atomic(&exact_xmp_link, "<x:xmpmeta/>", false),
+            Err(XmpWriteError::InvalidTargetPath(_))
+        ));
+        assert!(matches!(
+            write_sidecar_xmp_atomic(&exact_xmp_link, "<x:xmpmeta/>", true),
+            Err(XmpWriteError::InvalidTargetPath(_))
+        ));
+        assert_eq!(
+            fs::read(&outside_xmp).expect("re-read outside xmp"),
+            outside_xmp_bytes
+        );
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

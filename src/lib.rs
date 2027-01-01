@@ -113,11 +113,12 @@ pub use model::{
 pub use raw_meta::{
     build_selection_xmp_packet, build_xmp_packet, escape_xml, extract_embedded_jpeg_preview,
     extract_embedded_xmp, extract_exif_datetime_original_from_jpeg,
-    extract_raw_metadata_from_bytes, extract_raw_metadata_from_file, extract_sidecar_xmp_for_raw,
-    find_sidecar_xmp_path, fnv1a_64, is_raw_extension, parse_mwg_face_regions, parse_xmp_summary,
+    extract_raw_metadata_from_bytes, extract_raw_metadata_from_file,
+    extract_raw_metadata_from_file_in_root, extract_sidecar_xmp_for_raw, find_sidecar_xmp_path,
+    fnv1a_64, is_raw_extension, parse_mwg_face_regions, parse_xmp_summary,
     plan_preview_export_path, preview_export_filename, write_selection_sidecars,
     write_sidecar_xmp_atomic, write_sidecar_xmp_for_raw_atomic, EmbeddedJpegPreview, RawMetadata,
-    SidecarXmpMetadata, XmpWriteError, RAW_EXTENSIONS,
+    SidecarXmpMetadata, XmpWriteError, MAX_RAW_META_BYTES, MAX_SIDECAR_XMP_BYTES, RAW_EXTENSIONS,
 };
 pub use retouch::{
     apply_retouch_to_rgb, compute_photo_metrics, decode_bmp_24, encode_bmp_24,
