@@ -100,6 +100,11 @@ pub use eyes::{
     YUNET_2023MAR_FILENAME, YUNET_2023MAR_LICENSE, YUNET_2023MAR_SHA256, YUNET_2023MAR_URL,
     YUNET_DEFAULT_INPUT_SIZE,
 };
+pub use eyes_pose_contract::{
+    run_eyes_pose_contract, ContractError, EyeMetrics, EyeStateAnalyzer, FaceDetection,
+    FaceDetector, FaceEyePoseSummary, FrameRef, HeadPose, NormalizedBox, PoseEstimator,
+    StubEyeStateAnalyzer, StubFaceDetector, StubPoseEstimator, EYES_POSE_CONTRACT_VERSION,
+};
 pub use focus::{
     compute_grayscale_focus_score, compute_jpeg_preview_focus_score, compute_region_focus_score,
     decode_jpeg_to_luma, FocusScore,
