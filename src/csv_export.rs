@@ -82,7 +82,22 @@ pub fn escape_csv_field(field: &str) -> String {
     }
 }
 
-/// Renders a [`SelectionReport`] as a deterministic RFC 4180 CSV string with LF line endings.
+/// Neutralizes spreadsheet formula injection (CWE-1236) by prefixing values that start
+/// with `=`, `+`, `-`, `@`, `\t`, or `\r` with a single quote (`'`).
+#[must_use]
+pub fn neutralize_csv_formula(field: &str) -> String {
+    if field.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+        let mut out = String::with_capacity(field.len() + 1);
+        out.push('\'');
+        out.push_str(field);
+        out
+    } else {
+        field.to_string()
+    }
+}
+
+/// Renders a [`SelectionReport`] as a deterministic RFC 4180 CSV string with LF line endings
+/// and formula-injection neutralization on text fields.
 #[must_use]
 pub fn render_selection_csv(report: &SelectionReport) -> String {
     let mut out = String::new();
@@ -119,14 +134,14 @@ pub fn render_selection_csv(report: &SelectionReport) -> String {
         let favorite_str = if cand.favorite { "true" } else { "false" };
 
         let fields = [
-            escape_csv_field(&cand.file_name),
-            escape_csv_field(&path_str),
+            escape_csv_field(&neutralize_csv_formula(&cand.file_name)),
+            escape_csv_field(&neutralize_csv_formula(&path_str)),
             escape_csv_field(decision_str),
             escape_csv_field(&reasons_str),
             escape_csv_field(&rating_str),
-            escape_csv_field(label_str),
+            escape_csv_field(&neutralize_csv_formula(label_str)),
             escape_csv_field(&focus_str),
-            escape_csv_field(exif_dt_str),
+            escape_csv_field(&neutralize_csv_formula(exif_dt_str)),
             escape_csv_field(favorite_str),
         ];
 
@@ -165,7 +180,7 @@ pub fn write_selection_csv(
         return Err(CsvExportError::MissingParentDirectory(parent.to_path_buf()));
     }
 
-    if output_path.exists() {
+    if output_path.symlink_metadata().is_ok() {
         return Err(CsvExportError::TargetAlreadyExists(
             output_path.to_path_buf(),
         ));
@@ -201,19 +216,31 @@ pub fn write_selection_csv(
         })?;
         drop(tmp_file);
 
-        // Re-check before rename so a concurrent target creation is not overwritten.
-        if output_path.exists() {
-            return Err(CsvExportError::TargetAlreadyExists(
-                output_path.to_path_buf(),
-            ));
+        // Atomic non-overwriting commit: hard_link fails with AlreadyExists even for dangling symlinks.
+        match fs::hard_link(&tmp_path, output_path) {
+            Ok(()) => {
+                let _ = fs::remove_file(&tmp_path);
+                Ok(())
+            }
+            Err(source) if source.kind() == std::io::ErrorKind::AlreadyExists => Err(
+                CsvExportError::TargetAlreadyExists(output_path.to_path_buf()),
+            ),
+            Err(source) if source.kind() == std::io::ErrorKind::Unsupported => {
+                if output_path.symlink_metadata().is_ok() {
+                    return Err(CsvExportError::TargetAlreadyExists(
+                        output_path.to_path_buf(),
+                    ));
+                }
+                fs::rename(&tmp_path, output_path).map_err(|source| CsvExportError::Io {
+                    path: output_path.to_path_buf(),
+                    source,
+                })
+            }
+            Err(source) => Err(CsvExportError::Io {
+                path: output_path.to_path_buf(),
+                source,
+            }),
         }
-
-        fs::rename(&tmp_path, output_path).map_err(|source| CsvExportError::Io {
-            path: output_path.to_path_buf(),
-            source,
-        })?;
-
-        Ok(())
     })();
 
     if result.is_err() {
@@ -369,6 +396,87 @@ mod tests {
             missing_err,
             CsvExportError::MissingParentDirectory(_)
         ));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn neutralizes_formula_injection_in_csv_text_fields() {
+        assert_eq!(neutralize_csv_formula("=SUM(A1:A2)"), "'=SUM(A1:A2)");
+        assert_eq!(neutralize_csv_formula("+1+1"), "'+1+1");
+        assert_eq!(neutralize_csv_formula("-2+3"), "'-2+3");
+        assert_eq!(neutralize_csv_formula("@cmd"), "'@cmd");
+        assert_eq!(neutralize_csv_formula("\tcmd"), "'\tcmd");
+        assert_eq!(neutralize_csv_formula("\rcmd"), "'\rcmd");
+        assert_eq!(neutralize_csv_formula("normal.cr3"), "normal.cr3");
+
+        let mut cand = sample_candidate("=evil/dir/+frame.cr3", Some("cr3"));
+        cand.sidecar_xmp_summary = Some(XmpSummary {
+            rating: Some(4),
+            label: Some(String::from("@IMPORT(\"x\")")),
+            ..XmpSummary::default()
+        });
+        cand.exif_datetime_original = Some(String::from("-2026:05:01"));
+
+        let report = SelectionReport {
+            total_scanned: 1,
+            kept: 1,
+            rejected: 0,
+            rejection_reason_counts: Default::default(),
+            duplicate_group_count: 0,
+            duplicate_groups: Vec::new(),
+            burst_group_count: 0,
+            burst_groups: Vec::new(),
+            favorites: None,
+            selection_xmp_write: None,
+            items: vec![EvaluatedPhoto {
+                candidate: cand,
+                decision: SelectionDecision::Keep,
+                overridden_rejection_reasons: Vec::new(),
+            }],
+        };
+
+        let csv = render_selection_csv(&report);
+        assert!(csv.contains("'+frame.cr3,'=evil/dir/+frame.cr3,Keep,,4,\"'@IMPORT(\"\"x\"\")\",,'-2026:05:01,false\n"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_selection_csv_refuses_dangling_symlink() {
+        let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "zorya_photo_csv_symlink_{}_{}",
+            std::process::id(),
+            seq
+        ));
+        fs::create_dir_all(&dir).expect("create temp dir");
+
+        let link_path = dir.join("dangling.csv");
+        let missing_target = dir.join("does_not_exist.csv");
+        std::os::unix::fs::symlink(&missing_target, &link_path).expect("create dangling symlink");
+
+        let report = SelectionReport {
+            total_scanned: 1,
+            kept: 1,
+            rejected: 0,
+            rejection_reason_counts: Default::default(),
+            duplicate_group_count: 0,
+            duplicate_groups: Vec::new(),
+            burst_group_count: 0,
+            burst_groups: Vec::new(),
+            favorites: None,
+            selection_xmp_write: None,
+            items: vec![EvaluatedPhoto {
+                candidate: sample_candidate("dir/frame_01.cr3", Some("cr3")),
+                decision: SelectionDecision::Keep,
+                overridden_rejection_reasons: Vec::new(),
+            }],
+        };
+
+        let err =
+            write_selection_csv(&report, &link_path).expect_err("must refuse dangling symlink");
+        assert!(matches!(err, CsvExportError::TargetAlreadyExists(p) if p == link_path));
+        assert!(!missing_target.exists());
 
         let _ = fs::remove_dir_all(&dir);
     }

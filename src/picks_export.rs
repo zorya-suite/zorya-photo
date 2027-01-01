@@ -15,6 +15,7 @@ pub enum PicksExportError {
     InvalidOutputPath(PathBuf),
     MissingParentDirectory(PathBuf),
     TargetAlreadyExists(PathBuf),
+    UnsafePathCharacter(PathBuf),
     Io {
         path: PathBuf,
         source: std::io::Error,
@@ -41,6 +42,13 @@ impl fmt::Display for PicksExportError {
                     path.display()
                 )
             }
+            Self::UnsafePathCharacter(path) => {
+                write!(
+                    f,
+                    "refusing to export kept path containing newline or NUL control character: {}",
+                    path.display()
+                )
+            }
             Self::Io { path, source } => {
                 write!(
                     f,
@@ -58,7 +66,8 @@ impl std::error::Error for PicksExportError {
             Self::Io { source, .. } => Some(source),
             Self::InvalidOutputPath(_)
             | Self::MissingParentDirectory(_)
-            | Self::TargetAlreadyExists(_) => None,
+            | Self::TargetAlreadyExists(_)
+            | Self::UnsafePathCharacter(_) => None,
         }
     }
 }
@@ -77,9 +86,28 @@ pub fn render_picks_list(report: &SelectionReport) -> String {
     out
 }
 
-// PT-BR: Grava a lista de picks de forma atômica, exigindo diretório pai existente e recusando sobrescrita.
-// EN-GB: Atomically writes the picks list, requiring an existing parent directory and refusing to overwrite.
-// AI-CTX: Uses create_new(true) temp file + sync_all + atomic rename; cleans up temp file on error.
+// PT-BR: Renderiza os caminhos mantidos (`Keep`) recusando caracteres de controle (\n, \r, \0) que injetam linhas.
+// EN-GB: Renders kept (`Keep`) paths while rejecting control characters (\n, \r, \0) that would inject lines.
+pub fn try_render_picks_list(report: &SelectionReport) -> Result<String, PicksExportError> {
+    let mut out = String::new();
+    for item in &report.items {
+        if item.decision.is_keep() {
+            let rendered = item.candidate.path.display().to_string();
+            if rendered.contains(['\n', '\r', '\0']) {
+                return Err(PicksExportError::UnsafePathCharacter(
+                    item.candidate.path.clone(),
+                ));
+            }
+            out.push_str(&rendered);
+            out.push('\n');
+        }
+    }
+    Ok(out)
+}
+
+// PT-BR: Grava a lista de picks de forma atômica, exigindo diretório pai existente e recusando sobrescrita (inclusive symlink pendente).
+// EN-GB: Atomically writes the picks list, requiring an existing parent directory and refusing to overwrite (including dangling symlinks).
+// AI-CTX: Uses create_new(true) temp file + sync_all + atomic hard_link commit; cleans up temp file on error.
 pub fn write_picks_list(
     report: &SelectionReport,
     output_path: &Path,
@@ -100,13 +128,13 @@ pub fn write_picks_list(
         ));
     }
 
-    if output_path.exists() {
+    if output_path.symlink_metadata().is_ok() {
         return Err(PicksExportError::TargetAlreadyExists(
             output_path.to_path_buf(),
         ));
     }
 
-    let content = render_picks_list(report);
+    let content = try_render_picks_list(report)?;
     let kept_count = report.items.iter().filter(|i| i.decision.is_keep()).count();
     let seq = PICKS_TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp_path = parent.join(format!("{file_name}.tmp.{}.{seq}", std::process::id()));
@@ -137,21 +165,31 @@ pub fn write_picks_list(
         })?;
         drop(tmp_file);
 
-        // PT-BR: Revalida antes do rename para evitar sobrescrever arquivo criado concorrentemente.
-        // EN-GB: Re-checks before rename so a concurrently created target is not overwritten.
-        // AI-CTX: Best-effort TOCTOU guard matching write_selection_csv.
-        if output_path.exists() {
-            return Err(PicksExportError::TargetAlreadyExists(
-                output_path.to_path_buf(),
-            ));
+        // Atomic non-overwriting commit: hard_link fails with AlreadyExists even for dangling symlinks.
+        match fs::hard_link(&tmp_path, output_path) {
+            Ok(()) => {
+                let _ = fs::remove_file(&tmp_path);
+                Ok(())
+            }
+            Err(source) if source.kind() == std::io::ErrorKind::AlreadyExists => Err(
+                PicksExportError::TargetAlreadyExists(output_path.to_path_buf()),
+            ),
+            Err(source) if source.kind() == std::io::ErrorKind::Unsupported => {
+                if output_path.symlink_metadata().is_ok() {
+                    return Err(PicksExportError::TargetAlreadyExists(
+                        output_path.to_path_buf(),
+                    ));
+                }
+                fs::rename(&tmp_path, output_path).map_err(|source| PicksExportError::Io {
+                    path: output_path.to_path_buf(),
+                    source,
+                })
+            }
+            Err(source) => Err(PicksExportError::Io {
+                path: output_path.to_path_buf(),
+                source,
+            }),
         }
-
-        fs::rename(&tmp_path, output_path).map_err(|source| PicksExportError::Io {
-            path: output_path.to_path_buf(),
-            source,
-        })?;
-
-        Ok(())
     })();
 
     if result.is_err() {
@@ -316,6 +354,123 @@ mod tests {
             missing_err,
             PicksExportError::MissingParentDirectory(_)
         ));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn try_render_and_write_reject_control_characters_in_kept_paths_only() {
+        let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "zorya_photo_picks_ctrl_{}_{}",
+            std::process::id(),
+            seq
+        ));
+        fs::create_dir_all(&dir).expect("create temp dir");
+
+        let report = SelectionReport {
+            total_scanned: 2,
+            kept: 1,
+            rejected: 1,
+            rejection_reason_counts: Default::default(),
+            duplicate_group_count: 0,
+            duplicate_groups: Vec::new(),
+            burst_group_count: 0,
+            burst_groups: Vec::new(),
+            favorites: None,
+            selection_xmp_write: None,
+            items: vec![
+                EvaluatedPhoto {
+                    candidate: sample_candidate("dir/good\ninjected.cr3", Some("cr3")),
+                    decision: SelectionDecision::Keep,
+                    overridden_rejection_reasons: Vec::new(),
+                },
+                EvaluatedPhoto {
+                    candidate: sample_candidate("dir/bad\rname.txt", Some("txt")),
+                    decision: SelectionDecision::Reject(vec![
+                        RejectionReason::UnsupportedExtension,
+                    ]),
+                    overridden_rejection_reasons: Vec::new(),
+                },
+            ],
+        };
+
+        let err = try_render_picks_list(&report).expect_err("must reject newline in kept path");
+        assert!(matches!(err, PicksExportError::UnsafePathCharacter(_)));
+
+        let out_picks = dir.join("picks.txt");
+        let write_err =
+            write_picks_list(&report, &out_picks).expect_err("must refuse writing unsafe path");
+        assert!(matches!(
+            write_err,
+            PicksExportError::UnsafePathCharacter(_)
+        ));
+        assert!(!out_picks.exists());
+
+        // Control chars in a rejected path do not block export of clean kept paths.
+        let safe_report = SelectionReport {
+            items: vec![
+                EvaluatedPhoto {
+                    candidate: sample_candidate("dir/clean.cr3", Some("cr3")),
+                    decision: SelectionDecision::Keep,
+                    overridden_rejection_reasons: Vec::new(),
+                },
+                EvaluatedPhoto {
+                    candidate: sample_candidate("dir/bad\ninjected.txt", Some("txt")),
+                    decision: SelectionDecision::Reject(vec![
+                        RejectionReason::UnsupportedExtension,
+                    ]),
+                    overridden_rejection_reasons: Vec::new(),
+                },
+            ],
+            ..report
+        };
+        let count = write_picks_list(&safe_report, &out_picks).expect("write safe picks");
+        assert_eq!(count, 1);
+        assert_eq!(
+            fs::read_to_string(&out_picks).expect("read safe picks"),
+            "dir/clean.cr3\n"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_picks_list_refuses_dangling_symlink() {
+        let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "zorya_photo_picks_symlink_{}_{}",
+            std::process::id(),
+            seq
+        ));
+        fs::create_dir_all(&dir).expect("create temp dir");
+
+        let link_path = dir.join("dangling.txt");
+        let missing_target = dir.join("does_not_exist.txt");
+        std::os::unix::fs::symlink(&missing_target, &link_path).expect("create dangling symlink");
+
+        let report = SelectionReport {
+            total_scanned: 1,
+            kept: 1,
+            rejected: 0,
+            rejection_reason_counts: Default::default(),
+            duplicate_group_count: 0,
+            duplicate_groups: Vec::new(),
+            burst_group_count: 0,
+            burst_groups: Vec::new(),
+            favorites: None,
+            selection_xmp_write: None,
+            items: vec![EvaluatedPhoto {
+                candidate: sample_candidate("dir/frame_01.cr3", Some("cr3")),
+                decision: SelectionDecision::Keep,
+                overridden_rejection_reasons: Vec::new(),
+            }],
+        };
+
+        let err = write_picks_list(&report, &link_path).expect_err("must refuse dangling symlink");
+        assert!(matches!(err, PicksExportError::TargetAlreadyExists(p) if p == link_path));
+        assert!(!missing_target.exists());
 
         let _ = fs::remove_dir_all(&dir);
     }
