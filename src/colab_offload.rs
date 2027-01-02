@@ -288,6 +288,59 @@ pub fn validate_safe_relative_path(path: &str) -> Result<(), ColabOffloadError> 
     Ok(())
 }
 
+/// Validates every `relative_path` entry in a colab-offload control CSV before
+/// any processing or catalog publication can occur.
+///
+/// Fails closed on the first empty/malformed CSV, missing `relative_path`
+/// column, duplicate path, or invalid relative path, returning no partial list.
+pub fn validate_colab_control_csv(csv_content: &str) -> Result<Vec<String>, ColabOffloadError> {
+    let mut lines = csv_content.lines().filter(|line| !line.trim().is_empty());
+    let Some(header_line) = lines.next() else {
+        return Err(ColabOffloadError::InvalidManifest(
+            "control CSV must not be empty",
+        ));
+    };
+
+    let Some(path_col) = header_line
+        .split(',')
+        .position(|col| col.trim() == "relative_path")
+    else {
+        return Err(ColabOffloadError::InvalidManifest(
+            "control CSV header must contain relative_path column",
+        ));
+    };
+
+    let mut seen_paths = HashSet::new();
+    let mut validated_paths = Vec::new();
+
+    for line in lines {
+        let Some(raw_path) = line.split(',').nth(path_col) else {
+            return Err(ColabOffloadError::InvalidManifest(
+                "control CSV row is missing relative_path column",
+            ));
+        };
+        let path = raw_path
+            .strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .unwrap_or(raw_path);
+        validate_safe_relative_path(path)?;
+        if !seen_paths.insert(path) {
+            return Err(ColabOffloadError::InvalidManifest(
+                "duplicate relative_path in control CSV",
+            ));
+        }
+        validated_paths.push(path.to_string());
+    }
+
+    if validated_paths.is_empty() {
+        return Err(ColabOffloadError::InvalidManifest(
+            "control CSV must contain at least one item row",
+        ));
+    }
+
+    Ok(validated_paths)
+}
+
 /// Validates Colab worker configuration without echoing raw URLs or secrets.
 pub fn validate_colab_config(config: &ColabOffloadConfig) -> Result<(), ColabOffloadError> {
     if config.max_batch_items == 0 {
