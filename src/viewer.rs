@@ -4,6 +4,12 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::Path;
 
+/// Strict offline Content-Security-Policy shared by the local viewer and client gallery HTML.
+///
+/// Blocks all external network loads, form submissions, and base-URI overrides while allowing
+/// the single-file inline stylesheet, inline script, and relative local preview images.
+pub const OFFLINE_HTML_CSP: &str = "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none';";
+
 /// Configuration options for rendering a static HTML contact sheet.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ViewerOptions {
@@ -75,34 +81,41 @@ pub fn render_selection_html_with_options(
     }
 
     let mut out = String::with_capacity(6144);
-    out.push_str(
+    let _ = write!(
+        out,
         "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n\
 <meta charset=\"utf-8\">\n\
 <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
+<meta http-equiv=\"Content-Security-Policy\" content=\"{OFFLINE_HTML_CSP}\">\n\
+<meta name=\"referrer\" content=\"no-referrer\">\n\
+<meta name=\"robots\" content=\"noindex, nofollow\">\n\
 <title>zorya-photo Selection Report</title>\n\
 <style>\n\
-:root { color-scheme: dark light; font-family: system-ui, -apple-system, sans-serif; }\n\
-body { margin: 0; padding: 24px; background: #0f1115; color: #e6e8ec; line-height: 1.45; }\n\
-header { margin-bottom: 20px; padding-bottom: 14px; border-bottom: 1px solid #262b36; display: flex; flex-direction: column; gap: 12px; }\n\
-h1 { margin: 0; font-size: 1.35rem; }\n\
-h2 { margin: 22px 0 12px 0; font-size: 1.05rem; color: #d1d6e0; }\n\
-.stats { display: flex; flex-wrap: wrap; gap: 10px; font-size: 0.88rem; }\n\
-.stat { background: #171b22; border: 1px solid #262b36; border-radius: 6px; padding: 6px 10px; color: #b4bac6; }\n\
-.controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }\n\
-.controls input, .controls select { background: #171b22; color: #e6e8ec; border: 1px solid #323948; border-radius: 6px; padding: 6px 10px; font-size: 0.9rem; }\n\
-.controls input:focus-visible, .controls select:focus-visible { outline: 2px solid #93c5fd; outline-offset: 2px; }\n\
-.controls input[type=\"search\"] { min-width: 220px; flex: 1 1 240px; max-width: 360px; }\n\
-.fav-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 0.9rem; color: #e6e8ec; cursor: pointer; }\n\
-.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 16px; }\n\
-.card { background: #171b22; border: 1px solid #262b36; border-radius: 8px; padding: 14px; display: flex; flex-direction: column; gap: 8px; }\n\
-.card.is-hidden { display: none; }\n\
-.thumb-wrap { height: 160px; background: #101318; border-radius: 6px; display: flex; align-items: center; justify-content: center; overflow: hidden; color: #7c8596; font-size: 0.85rem; }\n\
-.thumb-wrap img { max-width: 100%; max-height: 100%; object-fit: contain; }\n\
-.row { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }\n\
-.badges { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }\n\
-.fname { font-weight: 600; word-break: break-all; }\n\
-.badge { font-size: 0.75rem; font-weight: 700; padding: 2px 8px; border-radius: 999px; letter-spacing: 0.02em; }\n\
-.keep { background: #163b29; color: #6ee7b7; border: 1px solid #225c40; }\n\
+:root {{ color-scheme: dark light; font-family: system-ui, -apple-system, sans-serif; }}\n\
+body {{ margin: 0; padding: 24px; background: #0f1115; color: #e6e8ec; line-height: 1.45; }}\n\
+header {{ margin-bottom: 20px; padding-bottom: 14px; border-bottom: 1px solid #262b36; display: flex; flex-direction: column; gap: 12px; }}\n\
+h1 {{ margin: 0; font-size: 1.35rem; }}\n\
+h2 {{ margin: 22px 0 12px 0; font-size: 1.05rem; color: #d1d6e0; }}\n\
+.stats {{ display: flex; flex-wrap: wrap; gap: 10px; font-size: 0.88rem; }}\n\
+.stat {{ background: #171b22; border: 1px solid #262b36; border-radius: 6px; padding: 6px 10px; color: #b4bac6; }}\n\
+.controls {{ display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }}\n\
+.controls input, .controls select {{ background: #171b22; color: #e6e8ec; border: 1px solid #323948; border-radius: 6px; padding: 6px 10px; font-size: 0.9rem; }}\n\
+.controls input:focus-visible, .controls select:focus-visible {{ outline: 2px solid #93c5fd; outline-offset: 2px; }}\n\
+.controls input[type=\"search\"] {{ min-width: 0; flex: 1 1 220px; max-width: 360px; }}\n\
+.fav-toggle {{ display: inline-flex; align-items: center; gap: 6px; font-size: 0.9rem; color: #e6e8ec; cursor: pointer; }}\n\
+.grid {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr)); gap: 16px; }}\n\
+.card {{ background: #171b22; border: 1px solid #262b36; border-radius: 8px; padding: 14px; display: flex; flex-direction: column; gap: 8px; }}\n\
+.card.is-hidden {{ display: none; }}\n\
+.thumb-wrap {{ height: 160px; background: #101318; border-radius: 6px; display: flex; align-items: center; justify-content: center; overflow: hidden; color: #7c8596; font-size: 0.85rem; }}\n\
+.thumb-wrap img {{ max-width: 100%; max-height: 100%; object-fit: contain; }}\n\
+.row {{ display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }}\n\
+.badges {{ display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }}\n\
+.fname {{ font-weight: 600; word-break: break-all; }}\n\
+.badge {{ font-size: 0.75rem; font-weight: 700; padding: 2px 8px; border-radius: 999px; letter-spacing: 0.02em; }}\n\
+.keep {{ background: #163b29; color: #6ee7b7; border: 1px solid #225c40; }}\n"
+    );
+    out.push_str(
+        "\
 .reject { background: #3f1920; color: #fda4af; border: 1px solid #6b2935; }\n\
 .badge-fav { background: #3b2f13; color: #fcd34d; border: 1px solid #785a1a; }\n\
 .meta { font-size: 0.82rem; color: #b4bac6; margin: 0; }\n\
@@ -476,6 +489,12 @@ mod tests {
         assert!(html.contains("No rejected photos."));
         assert!(!html.contains("http://"));
         assert!(!html.contains("https://"));
+        assert!(html.contains(&format!(
+            "http-equiv=\"Content-Security-Policy\" content=\"{OFFLINE_HTML_CSP}\""
+        )));
+        assert!(html.contains("<meta name=\"referrer\" content=\"no-referrer\">"));
+        assert!(html.contains("<meta name=\"robots\" content=\"noindex, nofollow\">"));
+        assert!(html.contains("minmax(min(100%, 280px), 1fr)"));
     }
 
     #[test]

@@ -981,13 +981,57 @@ fn write_viewer_html(
     output_path: &Path,
     options: &ViewerOptions,
 ) -> std::io::Result<()> {
-    if let Some(parent) = output_path.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent)?;
-        }
+    let file_name = output_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("invalid viewer HTML output path: {}", output_path.display()),
+            )
+        })?;
+    let parent = match output_path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    fs::create_dir_all(parent)?;
+    if output_path.symlink_metadata().is_ok() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            format!(
+                "refusing to overwrite existing viewer HTML: {}",
+                output_path.display()
+            ),
+        ));
     }
+
     let html = render_selection_html_with_options(report, options);
-    fs::write(output_path, html)
+    let tmp_path = parent.join(format!("{file_name}.tmp.{}", std::process::id()));
+    let write_res = (|| -> std::io::Result<()> {
+        let mut tmp_file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)?;
+        tmp_file.write_all(html.as_bytes())?;
+        tmp_file.flush()?;
+        tmp_file.sync_all()?;
+        drop(tmp_file);
+        if output_path.symlink_metadata().is_ok() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                format!(
+                    "refusing to overwrite existing viewer HTML: {}",
+                    output_path.display()
+                ),
+            ));
+        }
+        fs::rename(&tmp_path, output_path)
+    })();
+
+    if write_res.is_err() {
+        let _ = fs::remove_file(&tmp_path);
+    }
+    write_res
 }
 
 /// Writes extracted embedded JPEG previews to `output_dir` using `<stem>_preview.jpg`.
