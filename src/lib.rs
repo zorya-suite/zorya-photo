@@ -57,8 +57,12 @@ pub use handoff::{
     HandoffValidationError, HANDOFF_REJECTION_REPORT_VERSION,
 };
 pub use lab_export::{
-    plan_lab_export_filename, run_lab_batch_export, validate_lab_prefix, write_lab_manifest,
-    LabBatchItem, LabBatchReport, LabExportError, LabExportMode, LabExportOptions, LabExportStatus,
+    build_darktable_batch_contract, plan_lab_export_filename, run_lab_batch_export,
+    validate_darktable_batch_contract, validate_darktable_policy, validate_lab_prefix,
+    write_darktable_contract, write_lab_manifest, DarktableBatchContract,
+    DarktableIntegrationPolicy, DarktableJobSpec, DarktableOutputFormat, LabBatchItem,
+    LabBatchReport, LabExportError, LabExportMode, LabExportOptions, LabExportStatus,
+    DARKTABLE_CONTRACT_SCHEMA_VERSION,
 };
 pub use layer2_face_pose::{
     built_in_synthetic_calibration_burst, compute_eyelid_openness, compute_median,
