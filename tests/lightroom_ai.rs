@@ -158,4 +158,3 @@ fn dry_run_with_write_xmp_dir_never_writes_xmp_or_touches_catalog_fixture() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
-
