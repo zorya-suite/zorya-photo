@@ -4,8 +4,8 @@
 
 use zorya_photo::{
     build_lightroom_crs_xmp_packet, compute_photometric_stats, propose_develop_settings,
-    render_lightroom_ai_report_text, run_lightroom_ai, write_lightroom_ai_report_json,
-    LightroomAiConfig, LightroomAiError, LightroomAiItemStatus,
+    render_lightroom_ai_report_text, run_lightroom_ai, validate_lightroom_crs_xmp_packet,
+    write_lightroom_ai_report_json, LightroomAiConfig, LightroomAiError, LightroomAiItemStatus,
 };
 
 #[test]
@@ -83,6 +83,78 @@ fn run_lightroom_ai_handles_no_preview_and_atomic_report_refuses_overwrite() {
     write_lightroom_ai_report_json(&report, &report_path).expect("write report");
     let err = write_lightroom_ai_report_json(&report, &report_path).expect_err("refuse overwrite");
     assert!(matches!(err, LightroomAiError::OutputAlreadyExists(_)));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn xmp_packet_escapes_xml_attributes_and_passes_validation() {
+    let rgb = vec![118_u8; 8 * 8 * 3];
+    let stats = compute_photometric_stats(&rgb, 8, 8).expect("stats computed");
+    let (settings, _) = propose_develop_settings(&stats);
+    let xmp = build_lightroom_crs_xmp_packet(&settings, Some("Keep \"A\" & <B> 'C'"));
+    assert!(xmp.contains("zorya:decision=\"Keep &quot;A&quot; &amp; &lt;B&gt; &apos;C&apos;\""));
+    validate_lightroom_crs_xmp_packet(&xmp).expect("escaped XMP must validate");
+}
+
+#[test]
+fn validate_lightroom_crs_xmp_packet_rejects_malformed_and_lrcat_references() {
+    assert!(matches!(
+        validate_lightroom_crs_xmp_packet("<invalid/>"),
+        Err(LightroomAiError::InvalidXmp(_))
+    ));
+
+    let rgb = vec![118_u8; 8 * 8 * 3];
+    let stats = compute_photometric_stats(&rgb, 8, 8).expect("stats computed");
+    let (settings, _) = propose_develop_settings(&stats);
+    let valid = build_lightroom_crs_xmp_packet(&settings, Some("Keep"));
+    validate_lightroom_crs_xmp_packet(&valid).expect("valid packet");
+
+    let missing_has_settings = valid.replace("crs:HasSettings=\"True\"", "");
+    assert!(matches!(
+        validate_lightroom_crs_xmp_packet(&missing_has_settings),
+        Err(LightroomAiError::InvalidXmp(_))
+    ));
+
+    let with_lrcat = build_lightroom_crs_xmp_packet(&settings, Some("fake.lrcat"));
+    assert!(matches!(
+        validate_lightroom_crs_xmp_packet(&with_lrcat),
+        Err(LightroomAiError::InvalidXmp(_))
+    ));
+}
+
+#[test]
+fn dry_run_with_write_xmp_dir_never_writes_xmp_or_touches_catalog_fixture() {
+    let dir = std::env::temp_dir().join(format!("zorya_lr_xmp_dry_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create dir");
+
+    let catalog_fixture = dir.join("synthetic.lrcat");
+    let catalog_bytes = b"SYNTHETIC-CATALOG-DO-NOT-TOUCH";
+    std::fs::write(&catalog_fixture, catalog_bytes).expect("write catalog fixture");
+
+    let fake_raw = dir.join("sample.cr3");
+    std::fs::write(&fake_raw, b"RAW-WITHOUT-JPEG").expect("write fake raw");
+
+    let out_dir = dir.join("xmp_out");
+    let candidates = zorya_photo::scan_directory(&dir, false).expect("scan dir");
+    let config = LightroomAiConfig {
+        dry_run: true,
+        write_xmp_dir: Some(out_dir.clone()),
+    };
+
+    let report = run_lightroom_ai(&candidates, &config).expect("dry-run ok");
+    assert!(report.dry_run);
+    assert!(report.original_files_untouched);
+    assert_eq!(report.xmp_written, 0);
+    assert!(
+        !out_dir.exists(),
+        "dry-run must not create write_xmp_dir or write XMP files"
+    );
+    assert_eq!(
+        std::fs::read(&catalog_fixture).expect("read catalog fixture"),
+        catalog_bytes
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }

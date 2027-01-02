@@ -81,9 +81,10 @@ pub use layer2_face_pose::{
 pub use layer2_face_pose::{run_layer2_ort_pipeline, OrtLayer2SessionGuard};
 pub use lightroom_ai::{
     build_lightroom_crs_xmp_packet, compute_photometric_stats, propose_develop_settings,
-    render_lightroom_ai_report_text, run_lightroom_ai, write_lightroom_ai_report_json,
-    LightroomAiConfig, LightroomAiError, LightroomAiItem, LightroomAiItemStatus, LightroomAiReport,
-    LightroomDevelopSettings, PhotometricStats, LIGHTROOM_AI_VERSION,
+    render_lightroom_ai_report_text, run_lightroom_ai, validate_lightroom_crs_xmp_packet,
+    write_lightroom_ai_report_json, LightroomAiConfig, LightroomAiError, LightroomAiItem,
+    LightroomAiItemStatus, LightroomAiReport, LightroomDevelopSettings, PhotometricStats,
+    LIGHTROOM_AI_VERSION,
 };
 pub use picks_export::{
     render_picks_list, try_render_picks_list, write_picks_list, PicksExportError,
