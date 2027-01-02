@@ -4,6 +4,9 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -19,12 +22,23 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      - name: Release hygiene check
+        run: |
+          grep -qx 'default = \[\]' Cargo.toml || { echo "ERROR: Cargo.toml must keep default = []"; exit 1; }
+          forbidden=$(git ls-files | grep -E '(^|/)\.env($|\.)|\.(pem|key|onnx|tflite)$' | grep -vE '(^|/)\.env\.example$' || true)
+          if [ -n "$forbidden" ]; then
+            echo "ERROR: Forbidden tracked files found:"
+            echo "$forbidden"
+            exit 1
+          fi
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Run clippy
         run: cargo clippy --all-targets -- -D warnings
       - name: Run all tests
         run: cargo test --all-targets
+      - name: Run doc tests
+        run: cargo test --doc
       - name: Run clippy with retouch-ai-suggestions feature
         run: cargo clippy --features retouch-ai-suggestions --all-targets -- -D warnings
       - name: Run tests with retouch-ai-suggestions feature
@@ -33,6 +47,10 @@ jobs:
         run: cargo clippy --features ai-provider --all-targets -- -D warnings
       - name: Run tests with ai-provider feature
         run: cargo test --features ai-provider --all-targets
+      - name: Run clippy with colab-offload feature
+        run: cargo clippy --features colab-offload --all-targets -- -D warnings
+      - name: Run tests with colab-offload feature
+        run: cargo test --features colab-offload --all-targets
 
   test-ml-eyes:
     name: Test with ml-eyes feature
