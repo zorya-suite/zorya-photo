@@ -1253,3 +1253,353 @@ pub fn write_retouch_report_json(report: &RetouchReport, path: &Path) -> Result<
     let json = serde_json::to_vec_pretty(report)?;
     write_bytes_atomic_no_overwrite(path, &json)
 }
+
+// PT-BR: Versão do contrato JSON do pipeline conservador de pele em modo seco (dry-run).
+// EN-GB: JSON schema version for the conservative skin retouch dry-run pipeline contract.
+// AI-CTX: Contract-only planning layer; never mutates pixels or files.
+pub const RETOUCH_SKIN_DRY_RUN_SCHEMA_VERSION: &str = "zorya.retouch.skin.dry_run.v1";
+
+// PT-BR: Limites conservadores para planejamento seco de pele preservando textura natural.
+// EN-GB: Conservative bounds for dry-run skin planning while preserving natural texture.
+// AI-CTX: Prevents over-smoothing and rejects non-finite values before planning.
+pub const MIN_SKIN_TONE_EVENNESS: f64 = 0.0;
+pub const MAX_SKIN_TONE_EVENNESS: f64 = 0.25;
+pub const MIN_SKIN_TEXTURE_PRESERVATION: f64 = 0.80;
+pub const MAX_SKIN_TEXTURE_PRESERVATION: f64 = 1.00;
+pub const MIN_SKIN_SHINE_REDUCTION: f64 = 0.0;
+pub const MAX_SKIN_SHINE_REDUCTION: f64 = 0.20;
+
+// PT-BR: Parâmetros conservadores do pipeline de pele em modo seco; padrão é neutro.
+// EN-GB: Conservative parameters for the dry-run skin pipeline; default is neutral.
+// AI-CTX: texture_preservation defaults to 1.00 (maximum natural texture retention).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct SkinRetouchParams {
+    pub tone_evenness: f64,
+    pub texture_preservation: f64,
+    pub shine_reduction: f64,
+}
+
+impl Default for SkinRetouchParams {
+    fn default() -> Self {
+        Self {
+            tone_evenness: 0.0,
+            texture_preservation: 1.0,
+            shine_reduction: 0.0,
+        }
+    }
+}
+
+impl SkinRetouchParams {
+    // PT-BR: Rejeita parâmetros NaN ou infinitos antes do planejamento.
+    // EN-GB: Rejects NaN or infinite parameters before planning.
+    // AI-CTX: Boundary guard for library callers.
+    pub fn validate_finite(&self) -> Result<(), RetouchError> {
+        if !self.tone_evenness.is_finite() {
+            return Err(RetouchError::InvalidAdjustment(
+                "skin tone_evenness must be finite",
+            ));
+        }
+        if !self.texture_preservation.is_finite() {
+            return Err(RetouchError::InvalidAdjustment(
+                "skin texture_preservation must be finite",
+            ));
+        }
+        if !self.shine_reduction.is_finite() {
+            return Err(RetouchError::InvalidAdjustment(
+                "skin shine_reduction must be finite",
+            ));
+        }
+        Ok(())
+    }
+
+    // PT-BR: Valida finitude e aplica clamping conservador, sinalizando se houve corte.
+    // EN-GB: Validates finiteness and applies conservative clamping, reporting whether clamping occurred.
+    // AI-CTX: Keeps every dry-run skin parameter inside safe, natural-looking limits.
+    pub fn clamped(&self) -> Result<(Self, bool), RetouchError> {
+        self.validate_finite()?;
+        let clamped = Self {
+            tone_evenness: self
+                .tone_evenness
+                .clamp(MIN_SKIN_TONE_EVENNESS, MAX_SKIN_TONE_EVENNESS),
+            texture_preservation: self
+                .texture_preservation
+                .clamp(MIN_SKIN_TEXTURE_PRESERVATION, MAX_SKIN_TEXTURE_PRESERVATION),
+            shine_reduction: self
+                .shine_reduction
+                .clamp(MIN_SKIN_SHINE_REDUCTION, MAX_SKIN_SHINE_REDUCTION),
+        };
+        let was_clamped = (clamped.tone_evenness - self.tone_evenness).abs() > f64::EPSILON
+            || (clamped.texture_preservation - self.texture_preservation).abs() > f64::EPSILON
+            || (clamped.shine_reduction - self.shine_reduction).abs() > f64::EPSILON;
+        Ok((clamped, was_clamped))
+    }
+
+    // PT-BR: Retorna verdadeiro quando todos os parâmetros estão no estado neutro conservador.
+    // EN-GB: Returns true when all parameters are at the conservative neutral baseline.
+    // AI-CTX: tone_evenness=0.0, texture_preservation=1.0, shine_reduction=0.0.
+    #[must_use]
+    pub fn is_neutral(&self) -> bool {
+        self.tone_evenness.abs() < f64::EPSILON
+            && (self.texture_preservation - MAX_SKIN_TEXTURE_PRESERVATION).abs() < f64::EPSILON
+            && self.shine_reduction.abs() < f64::EPSILON
+    }
+}
+
+// PT-BR: Política explícita de segurança do pipeline conservador de pele em modo seco.
+// EN-GB: Explicit safety policy for the conservative dry-run skin retouch pipeline.
+// AI-CTX: Forces dry-run, single-photo, natural texture, and zero biometric/generative edits.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkinRetouchPipelinePolicy {
+    pub dry_run_only: bool,
+    pub single_photo_only: bool,
+    pub preserves_natural_texture: bool,
+    pub generative_smoothing_allowed: bool,
+    pub face_geometry_changes_allowed: bool,
+    pub biometric_identity_changes_allowed: bool,
+    pub writes_pixels_or_files: bool,
+    pub original_file_untouched: bool,
+}
+
+impl Default for SkinRetouchPipelinePolicy {
+    fn default() -> Self {
+        Self {
+            dry_run_only: true,
+            single_photo_only: true,
+            preserves_natural_texture: true,
+            generative_smoothing_allowed: false,
+            face_geometry_changes_allowed: false,
+            biometric_identity_changes_allowed: false,
+            writes_pixels_or_files: false,
+            original_file_untouched: true,
+        }
+    }
+}
+
+impl SkinRetouchPipelinePolicy {
+    // PT-BR: Garante que nenhuma invariante conservadora de modo seco foi violada.
+    // EN-GB: Ensures none of the conservative dry-run safety invariants are violated.
+    // AI-CTX: Fails closed before generating a dry-run plan.
+    pub fn validate(&self) -> Result<(), RetouchError> {
+        if !self.dry_run_only {
+            return Err(RetouchError::InvalidAdjustment(
+                "skin retouch pipeline must stay dry_run_only",
+            ));
+        }
+        if !self.single_photo_only {
+            return Err(RetouchError::InvalidAdjustment(
+                "skin retouch pipeline must stay single_photo_only",
+            ));
+        }
+        if !self.preserves_natural_texture {
+            return Err(RetouchError::InvalidAdjustment(
+                "skin retouch pipeline must preserve natural texture",
+            ));
+        }
+        if self.generative_smoothing_allowed {
+            return Err(RetouchError::InvalidAdjustment(
+                "generative skin smoothing is disallowed",
+            ));
+        }
+        if self.face_geometry_changes_allowed {
+            return Err(RetouchError::InvalidAdjustment(
+                "face geometry changes are disallowed",
+            ));
+        }
+        if self.biometric_identity_changes_allowed {
+            return Err(RetouchError::InvalidAdjustment(
+                "biometric identity changes are disallowed",
+            ));
+        }
+        if self.writes_pixels_or_files {
+            return Err(RetouchError::InvalidAdjustment(
+                "skin retouch dry-run pipeline must not write pixels or files",
+            ));
+        }
+        if !self.original_file_untouched {
+            return Err(RetouchError::InvalidAdjustment(
+                "original file must remain untouched",
+            ));
+        }
+        Ok(())
+    }
+}
+
+// PT-BR: Etapas determinísticas do pipeline conservador de pele em modo seco.
+// EN-GB: Deterministic stages of the conservative dry-run skin retouch pipeline.
+// AI-CTX: Ordered contract stages emitted in SkinRetouchDryRunPlan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkinRetouchStage {
+    ValidateInputAndPolicy,
+    MeasureSkinSafetyBounds,
+    PlanToneEvenness,
+    PlanTexturePreservation,
+    PlanShineReduction,
+    EmitDryRunPlan,
+}
+
+// PT-BR: Status individual de uma etapa planejada no modo seco.
+// EN-GB: Per-stage status in a dry-run skin retouch plan.
+// AI-CTX: Distinguishes active dry-run stages from neutral no-op stages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkinRetouchStageStatus {
+    PlannedDryRun,
+    SkippedNeutral,
+}
+
+// PT-BR: Descrição estruturada de uma etapa do plano seco de pele.
+// EN-GB: Structured entry describing a single stage in the dry-run skin plan.
+// AI-CTX: Always advisory and side-effect-free.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkinRetouchStagePlan {
+    pub order: usize,
+    pub stage: SkinRetouchStage,
+    pub status: SkinRetouchStageStatus,
+    pub detail: String,
+}
+
+// PT-BR: Plano determinístico em modo seco do pipeline conservador de pele.
+// EN-GB: Deterministic dry-run plan for the conservative skin retouch pipeline.
+// AI-CTX: Never modifies pixels or writes files; suitable for review before any implementation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SkinRetouchDryRunPlan {
+    pub schema_version: String,
+    pub plan_id: String,
+    pub dry_run: bool,
+    pub pixels_modified: bool,
+    pub files_written: bool,
+    pub source_filename: String,
+    pub source_sha256: String,
+    pub requested_params: SkinRetouchParams,
+    pub applied_params: SkinRetouchParams,
+    pub was_clamped: bool,
+    pub stages: Vec<SkinRetouchStagePlan>,
+    pub policy: SkinRetouchPipelinePolicy,
+    pub summary: String,
+}
+
+fn validate_skin_source_metadata(
+    source_filename: &str,
+    source_sha256: &str,
+) -> Result<(), RetouchError> {
+    if source_filename.trim().is_empty()
+        || source_filename.contains('/')
+        || source_filename.contains('\\')
+        || source_filename.contains("..")
+    {
+        return Err(RetouchError::InvalidAdjustment(
+            "source_filename must be a non-empty basename without path traversal",
+        ));
+    }
+    if source_sha256.len() != 64 || !source_sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(RetouchError::InvalidAdjustment(
+            "source_sha256 must be a 64-character hex string",
+        ));
+    }
+    Ok(())
+}
+
+// PT-BR: Constrói um plano determinístico em modo seco do pipeline conservador de pele.
+// EN-GB: Builds a deterministic dry-run plan for the conservative skin retouch pipeline.
+// AI-CTX: Pure function; performs zero I/O and zero pixel mutation.
+pub fn plan_skin_retouch_dry_run(
+    source_filename: &str,
+    source_sha256: &str,
+    requested_params: &SkinRetouchParams,
+    policy: &SkinRetouchPipelinePolicy,
+) -> Result<SkinRetouchDryRunPlan, RetouchError> {
+    validate_skin_source_metadata(source_filename, source_sha256)?;
+    policy.validate()?;
+    let (applied_params, was_clamped) = requested_params.clamped()?;
+    let normalized_sha256 = source_sha256.to_ascii_lowercase();
+
+    let seed = format!(
+        "{RETOUCH_SKIN_DRY_RUN_SCHEMA_VERSION}|{source_filename}|{normalized_sha256}|{:.4}|{:.4}|{:.4}",
+        applied_params.tone_evenness,
+        applied_params.texture_preservation,
+        applied_params.shine_reduction
+    );
+    let plan_id = format!("skin-dry-{:016x}", fnv1a_64(seed.as_bytes()));
+
+    let tone_status = if applied_params.tone_evenness > f64::EPSILON {
+        SkinRetouchStageStatus::PlannedDryRun
+    } else {
+        SkinRetouchStageStatus::SkippedNeutral
+    };
+    let shine_status = if applied_params.shine_reduction > f64::EPSILON {
+        SkinRetouchStageStatus::PlannedDryRun
+    } else {
+        SkinRetouchStageStatus::SkippedNeutral
+    };
+
+    let stages = vec![
+        SkinRetouchStagePlan {
+            order: 0,
+            stage: SkinRetouchStage::ValidateInputAndPolicy,
+            status: SkinRetouchStageStatus::PlannedDryRun,
+            detail: String::from("validate single-photo basename, SHA-256, and dry-run policy"),
+        },
+        SkinRetouchStagePlan {
+            order: 1,
+            stage: SkinRetouchStage::MeasureSkinSafetyBounds,
+            status: SkinRetouchStageStatus::PlannedDryRun,
+            detail: if was_clamped {
+                String::from("requested parameters clamped to conservative skin safety bounds")
+            } else {
+                String::from("requested parameters within conservative skin safety bounds")
+            },
+        },
+        SkinRetouchStagePlan {
+            order: 2,
+            stage: SkinRetouchStage::PlanToneEvenness,
+            status: tone_status,
+            detail: format!("tone_evenness={:.2}", applied_params.tone_evenness),
+        },
+        SkinRetouchStagePlan {
+            order: 3,
+            stage: SkinRetouchStage::PlanTexturePreservation,
+            status: SkinRetouchStageStatus::PlannedDryRun,
+            detail: format!(
+                "texture_preservation={:.2}",
+                applied_params.texture_preservation
+            ),
+        },
+        SkinRetouchStagePlan {
+            order: 4,
+            stage: SkinRetouchStage::PlanShineReduction,
+            status: shine_status,
+            detail: format!("shine_reduction={:.2}", applied_params.shine_reduction),
+        },
+        SkinRetouchStagePlan {
+            order: 5,
+            stage: SkinRetouchStage::EmitDryRunPlan,
+            status: SkinRetouchStageStatus::PlannedDryRun,
+            detail: String::from("emit dry-run plan with zero pixel or file mutations"),
+        },
+    ];
+
+    let summary = format!(
+        "{source_filename}: mode=dry-run tone={:.2} texture={:.2} shine={:.2} clamped={} pixels_modified=false files_written=false",
+        applied_params.tone_evenness,
+        applied_params.texture_preservation,
+        applied_params.shine_reduction,
+        was_clamped,
+    );
+
+    Ok(SkinRetouchDryRunPlan {
+        schema_version: String::from(RETOUCH_SKIN_DRY_RUN_SCHEMA_VERSION),
+        plan_id,
+        dry_run: true,
+        pixels_modified: false,
+        files_written: false,
+        source_filename: String::from(source_filename),
+        source_sha256: normalized_sha256,
+        requested_params: *requested_params,
+        applied_params,
+        was_clamped,
+        stages,
+        policy: policy.clone(),
+        summary,
+    })
+}
