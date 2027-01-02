@@ -10,6 +10,7 @@ pub mod lab_export;
 pub mod layer2_face_pose;
 pub mod lightroom_ai;
 pub mod model;
+pub mod perf_harness;
 pub mod picks_export;
 pub mod raw_meta;
 pub mod retouch;
@@ -90,6 +91,12 @@ pub use lightroom_ai::{
     write_lightroom_ai_report_json, LightroomAiConfig, LightroomAiError, LightroomAiItem,
     LightroomAiItemStatus, LightroomAiReport, LightroomDevelopSettings, PhotometricStats,
     LIGHTROOM_AI_VERSION,
+};
+pub use perf_harness::{
+    parse_nvidia_smi_csv, parse_proc_self_status, render_perf_report_text, sample_process_memory,
+    write_perf_report_json, BudgetStatus, LocalPerfHarness, MemorySample, NoopVramProbe,
+    PerfBudget, PerfHarnessError, PerfHarnessReport, StaticVramProbe, TelemetryStage, VramProbe,
+    VramSample, PERF_HARNESS_SCHEMA_VERSION,
 };
 pub use picks_export::{
     render_picks_list, try_render_picks_list, write_picks_list, PicksExportError,
