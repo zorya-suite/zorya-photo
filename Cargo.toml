@@ -11,6 +11,7 @@ ml-eyes = ["dep:tract-onnx"]
 layer2-ort = ["dep:ort"]
 retouch-ai-suggestions = []
 ai-provider = ["dep:ureq"]
+colab-offload = []
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
