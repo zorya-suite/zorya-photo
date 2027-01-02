@@ -1,5 +1,6 @@
 pub mod ai_provider;
 pub mod burst_cull;
+pub mod colab_offload;
 pub mod csv_export;
 pub mod delivery;
 pub mod eyes;
@@ -40,6 +41,14 @@ pub use burst_cull::{
     Layer1BurstReport, Layer1FrameInput, MlGateStatus, NearDuplicateGroup, NeighborSimilarity,
     DEFAULT_BURST_MAX_GAP_MS, DEFAULT_MAX_DHASH_DISTANCE, DEFAULT_MAX_PHASH_DISTANCE,
     DEFAULT_MIN_EDGE_SIMILARITY, DEFAULT_MIN_HISTOGRAM_SIMILARITY,
+};
+pub use colab_offload::{
+    dispatch_colab_job, evaluate_colab_consent, is_colab_offload_feature_enabled,
+    validate_colab_config, validate_colab_manifest, validate_safe_relative_path,
+    ColabConsentRecord, ColabJobInputItem, ColabJobManifest, ColabJobReceipt, ColabOffloadConfig,
+    ColabOffloadError, ColabReceiptStatus, ColabTaskKind, ColabWorker, DisabledColabWorker,
+    DryRunColabWorker, COLAB_OFFLOAD_FEATURE_NAME, COLAB_OFFLOAD_SCHEMA_VERSION,
+    DEFAULT_JOB_TIMEOUT_SECS, DEFAULT_MAX_BATCH_ITEMS, DEFAULT_MAX_PAYLOAD_BYTES,
 };
 pub use csv_export::{
     escape_csv_field, neutralize_csv_formula, render_selection_csv, write_selection_csv,
