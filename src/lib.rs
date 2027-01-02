@@ -3,6 +3,7 @@ pub mod burst_cull;
 pub mod csv_export;
 pub mod delivery;
 pub mod eyes;
+pub mod eyes_pose_contract;
 pub mod focus;
 pub mod handoff;
 pub mod lab_export;
@@ -100,6 +101,11 @@ pub use eyes::{
     DEFAULT_EYE_AR_OPEN_THRESHOLD, YUNET_2023MAR_BYTES, YUNET_2023MAR_COMMIT,
     YUNET_2023MAR_FILENAME, YUNET_2023MAR_LICENSE, YUNET_2023MAR_SHA256, YUNET_2023MAR_URL,
     YUNET_DEFAULT_INPUT_SIZE,
+};
+pub use eyes_pose_contract::{
+    run_eyes_pose_contract, ContractError, EyeMetrics, EyeStateAnalyzer, FaceDetection,
+    FaceDetector, FaceEyePoseSummary, FrameRef, HeadPose, NormalizedBox, PoseEstimator,
+    StubEyeStateAnalyzer, StubFaceDetector, StubPoseEstimator, EYES_POSE_CONTRACT_VERSION,
 };
 pub use focus::{
     compute_grayscale_focus_score, compute_jpeg_preview_focus_score, compute_region_focus_score,
