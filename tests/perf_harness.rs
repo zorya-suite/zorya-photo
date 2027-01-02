@@ -181,6 +181,18 @@ fn parses_proc_self_status_and_nvidia_smi_csv() {
     ));
 }
 
+fn assert_f64_close(actual: f64, expected: f64, field: &str) {
+    assert!(
+        actual.is_finite() && expected.is_finite(),
+        "{field} must be finite (actual={actual}, expected={expected})"
+    );
+    let tol = 1e-12_f64 * actual.abs().max(expected.abs()).max(1e-6);
+    assert!(
+        (actual - expected).abs() <= tol,
+        "{field} mismatch after JSON round-trip: actual={actual:?}, expected={expected:?}, tol={tol:?}"
+    );
+}
+
 #[test]
 fn writes_json_report_atomically_without_overwriting() {
     let path = unique_temp_path("write_no_overwrite");
@@ -199,7 +211,50 @@ fn writes_json_report_atomically_without_overwriting() {
 
     let raw = fs::read_to_string(&path).expect("read written json");
     let decoded: PerfHarnessReport = serde_json::from_str(&raw).expect("valid json round-trip");
-    assert_eq!(decoded, report);
+
+    // serde_json float round-trips can differ by 1 ULP on sub-millisecond durations.
+    assert_eq!(decoded.schema_version, report.schema_version);
+    assert_eq!(decoded.run_id, report.run_id);
+    assert_eq!(decoded.host_os, report.host_os);
+    assert_eq!(decoded.host_arch, report.host_arch);
+    assert_eq!(decoded.network_egress, report.network_egress);
+    assert_eq!(decoded.peak_rss_bytes, report.peak_rss_bytes);
+    assert_eq!(decoded.peak_vram_used_bytes, report.peak_vram_used_bytes);
+    assert_eq!(decoded.budget_status, report.budget_status);
+    assert_f64_close(
+        decoded.total_duration_ms,
+        report.total_duration_ms,
+        "total_duration_ms",
+    );
+
+    assert_eq!(decoded.stages.len(), report.stages.len());
+    for (idx, (actual, expected)) in decoded.stages.iter().zip(report.stages.iter()).enumerate() {
+        assert_eq!(actual.name, expected.name);
+        assert_eq!(actual.items_processed, expected.items_processed);
+        assert_eq!(actual.ram_before, expected.ram_before);
+        assert_eq!(actual.ram_after, expected.ram_after);
+        assert_eq!(actual.ram_delta_bytes, expected.ram_delta_bytes);
+        assert_eq!(actual.vram_before, expected.vram_before);
+        assert_eq!(actual.vram_after, expected.vram_after);
+        assert_eq!(actual.vram_delta_bytes, expected.vram_delta_bytes);
+        assert_f64_close(
+            actual.duration_ms,
+            expected.duration_ms,
+            &format!("stages[{idx}].duration_ms"),
+        );
+        match (
+            actual.throughput_items_per_sec,
+            expected.throughput_items_per_sec,
+        ) {
+            (Some(a), Some(e)) => {
+                assert_f64_close(a, e, &format!("stages[{idx}].throughput_items_per_sec"))
+            }
+            (None, None) => {}
+            (a, e) => panic!(
+                "stages[{idx}].throughput_items_per_sec mismatch: actual={a:?}, expected={e:?}"
+            ),
+        }
+    }
 
     let _ = fs::remove_file(&path);
 }
