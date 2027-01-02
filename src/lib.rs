@@ -3,6 +3,7 @@ pub mod burst_cull;
 pub mod csv_export;
 pub mod delivery;
 pub mod eyes;
+pub mod eyes_pose_contract;
 pub mod focus;
 pub mod handoff;
 pub mod lab_export;
