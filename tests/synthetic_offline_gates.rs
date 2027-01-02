@@ -85,13 +85,14 @@ fn synthetic_dhash_is_deterministic_in_memory_and_sandbox_is_isolated() {
             gradient[y * 32 + x] = ((x * 7 + y) % 256) as u8;
         }
     }
-    let h1 = compute_dhash_64(&gradient, 32, 32);
-    let h2 = compute_dhash_64(&gradient, 32, 32);
+    let h1 = compute_dhash_64(&gradient, 32, 32).expect("dhash for synthetic gradient");
+    let h2 =
+        compute_dhash_64(&gradient, 32, 32).expect("deterministic dhash for synthetic gradient");
     assert_eq!(h1, h2, "dhash must be deterministic");
     assert_eq!(hamming_distance_u64(h1, h2), 0);
 
     let inverted: Vec<u8> = gradient.iter().map(|v| 255 - v).collect();
-    let h_inv = compute_dhash_64(&inverted, 32, 32);
+    let h_inv = compute_dhash_64(&inverted, 32, 32).expect("dhash for inverted synthetic buffer");
     assert!(
         hamming_distance_u64(h1, h_inv) > 0,
         "inverted synthetic buffer should differ in dhash"
