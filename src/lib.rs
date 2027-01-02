@@ -44,7 +44,8 @@ pub use burst_cull::{
 };
 pub use colab_offload::{
     dispatch_colab_job, evaluate_colab_consent, is_colab_offload_feature_enabled,
-    validate_colab_config, validate_colab_manifest, validate_safe_relative_path,
+    validate_colab_config, validate_colab_control_csv, validate_colab_manifest,
+    validate_safe_relative_path,
     ColabConsentRecord, ColabJobInputItem, ColabJobManifest, ColabJobReceipt, ColabOffloadConfig,
     ColabOffloadError, ColabReceiptStatus, ColabTaskKind, ColabWorker, DisabledColabWorker,
     DryRunColabWorker, COLAB_OFFLOAD_FEATURE_NAME, COLAB_OFFLOAD_SCHEMA_VERSION,

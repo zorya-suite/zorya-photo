@@ -1,6 +1,7 @@
 use zorya_photo::{
     dispatch_colab_job, evaluate_colab_consent, is_colab_offload_feature_enabled,
-    validate_colab_config, validate_colab_manifest, validate_safe_relative_path,
+    validate_colab_config, validate_colab_control_csv, validate_colab_manifest,
+    validate_safe_relative_path,
     BatchEgressAuthorization, ColabConsentRecord, ColabJobInputItem, ColabJobManifest,
     ColabOffloadConfig, ColabOffloadError, ColabReceiptStatus, ColabTaskKind, ColabWorker,
     ContentClassification, DisabledColabWorker, DryRunColabWorker, COLAB_OFFLOAD_SCHEMA_VERSION,
@@ -360,3 +361,57 @@ fn dispatch_and_workers_respect_compile_and_runtime_gates() {
         assert_eq!(dispatch_res, Err(ColabOffloadError::FeatureGateDisabled));
     }
 }
+
+#[test]
+fn control_csv_validation_fails_closed_on_invalid_paths_and_malformed_input() {
+    let valid_csv = "id,relative_path,note\n1,frames/synth_001.jpg,ok\n2,\"frames/synth_002.jpg\",ok\n";
+    let paths = validate_colab_control_csv(valid_csv).expect("valid synthetic control CSV");
+    assert_eq!(
+        paths,
+        vec![
+            "frames/synth_001.jpg".to_string(),
+            "frames/synth_002.jpg".to_string(),
+        ]
+    );
+
+    // Invalid path after a valid row must abort fail-closed without partial output.
+    for bad_path in [
+        "",
+        "/etc/passwd",
+        "../secret.jpg",
+        "frames/../escape.jpg",
+        "frames/./dot.jpg",
+        "frames//double.jpg",
+        "frames/",
+        "frames\\backslash.jpg",
+        "C:/Windows/System32",
+        "frames/bad\0name.jpg",
+    ] {
+        let csv = format!("id,relative_path\n1,frames/synth_001.jpg\n2,{bad_path}\n");
+        let err = validate_colab_control_csv(&csv)
+            .expect_err(&format!("expected fail-closed error for {bad_path:?}"));
+        assert!(
+            matches!(err, ColabOffloadError::InvalidRelativePath(_)),
+            "expected InvalidRelativePath for {bad_path:?}, got {err:?}"
+        );
+    }
+
+    // Empty CSV, missing header column, header-only, missing row column, duplicate path.
+    for bad_csv in [
+        "",
+        "   \n\t\n",
+        "id,path\n1,frames/synth_001.jpg\n",
+        "id,relative_path\n",
+        "id,relative_path\n1\n",
+        "id,relative_path\n1,frames/synth_001.jpg\n2,frames/synth_001.jpg\n",
+    ] {
+        assert!(
+            matches!(
+                validate_colab_control_csv(bad_csv),
+                Err(ColabOffloadError::InvalidManifest(_))
+            ),
+            "expected InvalidManifest for malformed CSV {bad_csv:?}"
+        );
+    }
+}
+
