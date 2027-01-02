@@ -4,11 +4,16 @@ use serde::Serialize;
 use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use thiserror::Error;
 
 static LAB_TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+// PT-BR: Versão estável do esquema do contrato offline de integração com darktable.
+// EN-GB: Stable schema version for the offline darktable integration contract.
+// AI-CTX: Checked by validate_darktable_batch_contract to reject incompatible payloads.
+pub const DARKTABLE_CONTRACT_SCHEMA_VERSION: &str = "zorya.lab.darktable.v1";
 
 // PT-BR: Modo de exportação em lote não destrutiva do v0.2 Lab.
 // EN-GB: Non-destructive batch export mode for v0.2 Lab.
@@ -90,6 +95,74 @@ pub struct LabBatchReport {
     pub items: Vec<LabBatchItem>,
 }
 
+// PT-BR: Formato de saída planejado para o contrato offline de integração com darktable.
+// EN-GB: Planned output format for the offline darktable integration contract.
+// AI-CTX: Declarative only; no external darktable binary is invoked by this module.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DarktableOutputFormat {
+    #[default]
+    Jpeg,
+    Tiff,
+    Png,
+}
+
+impl DarktableOutputFormat {
+    // PT-BR: Retorna a extensão de arquivo correspondente ao formato planejado.
+    // EN-GB: Returns the file extension matching the planned output format.
+    // AI-CTX: Passed both to filename planning and declarative `--out-ext` arguments.
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Jpeg => "jpg",
+            Self::Tiff => "tif",
+            Self::Png => "png",
+        }
+    }
+}
+
+// PT-BR: Política conservadora offline para preparar contratos de lote do darktable sem execução externa.
+// EN-GB: Conservative offline policy for preparing darktable batch contracts without external execution.
+// AI-CTX: Enforces offline-only, non-overwriting, and non-executing invariants.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct DarktableIntegrationPolicy {
+    pub allow_network: bool,
+    pub allow_overwrite: bool,
+    pub execute_binary: bool,
+}
+
+// PT-BR: Especificação declarativa de um job offline para integração futura com darktable-cli.
+// EN-GB: Declarative specification for an offline job targeting future darktable-cli integration.
+// AI-CTX: References prepared Lab batch paths and uses `--library :memory:` to avoid touching catalogs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DarktableJobSpec {
+    pub index: usize,
+    pub source_path: PathBuf,
+    pub prepared_input_path: PathBuf,
+    pub expected_output_path: PathBuf,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_fnv1a_64: Option<String>,
+    pub output_format: DarktableOutputFormat,
+    pub planned_args: Vec<String>,
+}
+
+// PT-BR: Contrato determinístico offline que liga um LabBatchReport a uma etapa futura no darktable.
+// EN-GB: Deterministic offline contract bridging a LabBatchReport to a future darktable stage.
+// AI-CTX: Guaranteed non-destructive, offline-only, and free of external process execution.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DarktableBatchContract {
+    pub schema_version: String,
+    pub offline_only: bool,
+    pub executes_external_binary: bool,
+    pub source_lab_mode: LabExportMode,
+    pub source_lab_dry_run: bool,
+    pub darktable_output_dir: PathBuf,
+    pub output_format: DarktableOutputFormat,
+    pub policy: DarktableIntegrationPolicy,
+    pub total_jobs: usize,
+    pub skipped_items: usize,
+    pub jobs: Vec<DarktableJobSpec>,
+}
+
 // PT-BR: Erros estruturados retornados pela validação, exportação ou gravação do manifesto do Lab.
 // EN-GB: Structured errors returned by Lab validation, export, or manifest writing.
 // AI-CTX: Mirrors CsvExportError/PicksExportError to keep non-destructive guards consistent across crates.
@@ -106,6 +179,15 @@ pub enum LabExportError {
 
     #[error("refusing to overwrite existing lab manifest file: {0}")]
     TargetAlreadyExists(PathBuf),
+
+    #[error("invalid darktable integration policy: {0}")]
+    InvalidDarktablePolicy(String),
+
+    #[error("invalid darktable batch contract: {0}")]
+    InvalidDarktableContract(String),
+
+    #[error("unsafe darktable path rejected: {0}")]
+    UnsafeDarktablePath(PathBuf),
 
     #[error("I/O error accessing {path}: {source}")]
     Io {
@@ -456,6 +538,271 @@ pub fn write_lab_manifest(
 
     write_bytes_atomic_no_overwrite(output_path, json.as_bytes())?;
     Ok(report.items.len())
+}
+
+fn validate_darktable_safe_path(path: &Path) -> Result<(), LabExportError> {
+    if path.as_os_str().is_empty() {
+        return Err(LabExportError::UnsafeDarktablePath(path.to_path_buf()));
+    }
+    let raw = path.to_string_lossy();
+    if raw.contains('\0') {
+        return Err(LabExportError::UnsafeDarktablePath(path.to_path_buf()));
+    }
+    for component in path.components() {
+        if matches!(component, Component::ParentDir) {
+            return Err(LabExportError::UnsafeDarktablePath(path.to_path_buf()));
+        }
+    }
+    let lower = raw.to_ascii_lowercase();
+    if lower.contains(".lrcat") || lower.ends_with("library.db") {
+        return Err(LabExportError::UnsafeDarktablePath(path.to_path_buf()));
+    }
+    Ok(())
+}
+
+// PT-BR: Valida que a política de integração com darktable permanece offline, sem sobrescrita e sem execução externa.
+// EN-GB: Validates that the darktable integration policy stays offline-only, non-overwriting, and non-executing.
+// AI-CTX: Rejects any attempt to enable network, overwrite, or external binary invocation in the preparatory contract.
+pub fn validate_darktable_policy(
+    policy: &DarktableIntegrationPolicy,
+) -> Result<(), LabExportError> {
+    if policy.allow_network {
+        return Err(LabExportError::InvalidDarktablePolicy(String::from(
+            "allow_network must be false for offline batch contract",
+        )));
+    }
+    if policy.allow_overwrite {
+        return Err(LabExportError::InvalidDarktablePolicy(String::from(
+            "allow_overwrite must be false to protect existing outputs",
+        )));
+    }
+    if policy.execute_binary {
+        return Err(LabExportError::InvalidDarktablePolicy(String::from(
+            "execute_binary must be false; contract preparation never runs darktable-cli",
+        )));
+    }
+    Ok(())
+}
+
+fn plan_darktable_output_filename(
+    input_path: &Path,
+    format: DarktableOutputFormat,
+    collision_index: usize,
+) -> Option<String> {
+    let stem = input_path.file_stem()?.to_str()?;
+    let suffix = if collision_index == 0 {
+        String::new()
+    } else {
+        format!("_{}", collision_index + 1)
+    };
+    Some(format!("{stem}{suffix}.{}", format.extension()))
+}
+
+// PT-BR: Constrói um contrato determinístico offline para futura integração com darktable a partir de um LabBatchReport.
+// EN-GB: Builds a deterministic offline contract for future darktable integration from a LabBatchReport.
+// AI-CTX: Includes only Exported/Planned items with prepared destination paths; never executes binaries or creates directories.
+pub fn build_darktable_batch_contract(
+    report: &LabBatchReport,
+    darktable_output_dir: &Path,
+    output_format: DarktableOutputFormat,
+    policy: &DarktableIntegrationPolicy,
+) -> Result<DarktableBatchContract, LabExportError> {
+    validate_darktable_policy(policy)?;
+    validate_darktable_safe_path(darktable_output_dir)?;
+
+    let mut used_names: HashSet<String> = HashSet::new();
+    let mut jobs = Vec::new();
+    let mut skipped_items = 0usize;
+
+    for item in &report.items {
+        let is_ready = matches!(
+            item.status,
+            LabExportStatus::Exported | LabExportStatus::Planned
+        );
+        let Some(prepared_input_path) = item.destination_path.as_ref().filter(|_| is_ready) else {
+            skipped_items += 1;
+            continue;
+        };
+
+        validate_darktable_safe_path(&item.source_path)?;
+        validate_darktable_safe_path(prepared_input_path)?;
+
+        let mut collision_index = 0usize;
+        let filename = loop {
+            let Some(candidate_name) =
+                plan_darktable_output_filename(prepared_input_path, output_format, collision_index)
+            else {
+                return Err(LabExportError::InvalidDarktableContract(format!(
+                    "unable to derive valid UTF-8 output filename for {}",
+                    prepared_input_path.display()
+                )));
+            };
+            if used_names.insert(candidate_name.to_ascii_lowercase()) {
+                break candidate_name;
+            }
+            collision_index += 1;
+        };
+
+        let expected_output_path = darktable_output_dir.join(filename);
+        let planned_args = vec![
+            prepared_input_path.to_string_lossy().into_owned(),
+            expected_output_path.to_string_lossy().into_owned(),
+            String::from("--out-ext"),
+            output_format.extension().to_string(),
+            String::from("--apply-custom-presets"),
+            String::from("false"),
+            String::from("--hq"),
+            String::from("true"),
+            String::from("--upscale"),
+            String::from("false"),
+            String::from("--library"),
+            String::from(":memory:"),
+        ];
+
+        jobs.push(DarktableJobSpec {
+            index: jobs.len(),
+            source_path: item.source_path.clone(),
+            prepared_input_path: prepared_input_path.clone(),
+            expected_output_path,
+            input_fnv1a_64: item.fnv1a_64.clone(),
+            output_format,
+            planned_args,
+        });
+    }
+
+    let contract = DarktableBatchContract {
+        schema_version: String::from(DARKTABLE_CONTRACT_SCHEMA_VERSION),
+        offline_only: true,
+        executes_external_binary: false,
+        source_lab_mode: report.mode,
+        source_lab_dry_run: report.dry_run,
+        darktable_output_dir: darktable_output_dir.to_path_buf(),
+        output_format,
+        policy: *policy,
+        total_jobs: jobs.len(),
+        skipped_items,
+        jobs,
+    };
+
+    validate_darktable_batch_contract(&contract)?;
+    Ok(contract)
+}
+
+// PT-BR: Valida invariantes estruturais e de segurança de um contrato offline de lote do darktable.
+// EN-GB: Validates structural and safety invariants of an offline darktable batch contract.
+// AI-CTX: Guards schema version, offline/no-exec flags, safe paths, non-overwrite destinations, and `:memory:` library usage.
+pub fn validate_darktable_batch_contract(
+    contract: &DarktableBatchContract,
+) -> Result<(), LabExportError> {
+    if contract.schema_version != DARKTABLE_CONTRACT_SCHEMA_VERSION {
+        return Err(LabExportError::InvalidDarktableContract(format!(
+            "unexpected schema_version '{}', expected '{DARKTABLE_CONTRACT_SCHEMA_VERSION}'",
+            contract.schema_version
+        )));
+    }
+    if !contract.offline_only {
+        return Err(LabExportError::InvalidDarktableContract(String::from(
+            "offline_only must be true",
+        )));
+    }
+    if contract.executes_external_binary {
+        return Err(LabExportError::InvalidDarktableContract(String::from(
+            "executes_external_binary must be false",
+        )));
+    }
+    validate_darktable_policy(&contract.policy)?;
+    validate_darktable_safe_path(&contract.darktable_output_dir)?;
+
+    if contract.total_jobs != contract.jobs.len() {
+        return Err(LabExportError::InvalidDarktableContract(format!(
+            "total_jobs ({}) does not match jobs.len() ({})",
+            contract.total_jobs,
+            contract.jobs.len()
+        )));
+    }
+
+    let mut seen_outputs: HashSet<String> = HashSet::new();
+    for (expected_index, job) in contract.jobs.iter().enumerate() {
+        if job.index != expected_index {
+            return Err(LabExportError::InvalidDarktableContract(format!(
+                "job index {} out of sequence (expected {expected_index})",
+                job.index
+            )));
+        }
+        validate_darktable_safe_path(&job.source_path)?;
+        validate_darktable_safe_path(&job.prepared_input_path)?;
+        validate_darktable_safe_path(&job.expected_output_path)?;
+
+        if job.expected_output_path == job.prepared_input_path
+            || job.expected_output_path == job.source_path
+        {
+            return Err(LabExportError::InvalidDarktableContract(format!(
+                "expected_output_path must not overwrite input or source: {}",
+                job.expected_output_path.display()
+            )));
+        }
+
+        let output_key = job
+            .expected_output_path
+            .to_string_lossy()
+            .to_ascii_lowercase();
+        if !seen_outputs.insert(output_key) {
+            return Err(LabExportError::InvalidDarktableContract(format!(
+                "duplicate expected_output_path in contract: {}",
+                job.expected_output_path.display()
+            )));
+        }
+
+        let has_memory_library = job
+            .planned_args
+            .windows(2)
+            .any(|pair| pair[0] == "--library" && pair[1] == ":memory:");
+        if !has_memory_library {
+            return Err(LabExportError::InvalidDarktableContract(format!(
+                "job {} missing '--library :memory:' isolation guard",
+                job.index
+            )));
+        }
+    }
+
+    Ok(())
+}
+
+// PT-BR: Grava o contrato JSON offline do darktable de forma atômica, sem sobrescrever arquivos existentes.
+// EN-GB: Atomically writes the offline darktable JSON contract without overwriting existing files.
+// AI-CTX: Validates contract invariants before serializing; mirrors write_lab_manifest guards.
+pub fn write_darktable_contract(
+    contract: &DarktableBatchContract,
+    output_path: &Path,
+) -> Result<usize, LabExportError> {
+    validate_darktable_batch_contract(contract)?;
+
+    let _file_name = output_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| LabExportError::InvalidOutputPath(output_path.to_path_buf()))?;
+
+    let parent = match output_path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+
+    if !parent.is_dir() {
+        return Err(LabExportError::MissingParentDirectory(parent.to_path_buf()));
+    }
+
+    if output_path.exists() {
+        return Err(LabExportError::TargetAlreadyExists(
+            output_path.to_path_buf(),
+        ));
+    }
+
+    let mut json = serde_json::to_string_pretty(contract)
+        .map_err(|source| LabExportError::Serialize { source })?;
+    json.push('\n');
+
+    write_bytes_atomic_no_overwrite(output_path, json.as_bytes())?;
+    Ok(contract.jobs.len())
 }
 
 #[cfg(test)]
