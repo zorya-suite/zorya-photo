@@ -92,17 +92,21 @@ pub fn render_selection_html_with_options(
 <title>zorya-photo Selection Report</title>\n\
 <style>\n\
 :root {{ color-scheme: dark light; font-family: system-ui, -apple-system, sans-serif; }}\n\
+*, *::before, *::after {{ box-sizing: border-box; }}\n\
 body {{ margin: 0; padding: 24px; background: #0f1115; color: #e6e8ec; line-height: 1.45; }}\n\
+.skip-link {{ position: absolute; left: 16px; top: -48px; z-index: 100; background: #171b22; color: #e6e8ec; border: 1px solid #93c5fd; border-radius: 6px; padding: 8px 12px; text-decoration: none; font-size: 0.9rem; }}\n\
+.skip-link:focus {{ top: 16px; }}\n\
+.sr-only {{ position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }}\n\
 header {{ margin-bottom: 20px; padding-bottom: 14px; border-bottom: 1px solid #262b36; display: flex; flex-direction: column; gap: 12px; }}\n\
 h1 {{ margin: 0; font-size: 1.35rem; }}\n\
 h2 {{ margin: 22px 0 12px 0; font-size: 1.05rem; color: #d1d6e0; }}\n\
 .stats {{ display: flex; flex-wrap: wrap; gap: 10px; font-size: 0.88rem; }}\n\
 .stat {{ background: #171b22; border: 1px solid #262b36; border-radius: 6px; padding: 6px 10px; color: #b4bac6; }}\n\
 .controls {{ display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }}\n\
-.controls input, .controls select {{ background: #171b22; color: #e6e8ec; border: 1px solid #323948; border-radius: 6px; padding: 6px 10px; font-size: 0.9rem; }}\n\
-.controls input:focus-visible, .controls select:focus-visible {{ outline: 2px solid #93c5fd; outline-offset: 2px; }}\n\
+.controls input, .controls select {{ background: #171b22; color: #e6e8ec; border: 1px solid #323948; border-radius: 6px; padding: 8px 12px; font-size: 0.9rem; min-height: 36px; }}\n\
+a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible, [tabindex=\"-1\"]:focus-visible {{ outline: 2px solid #93c5fd; outline-offset: 2px; }}\n\
 .controls input[type=\"search\"] {{ min-width: 0; flex: 1 1 220px; max-width: 360px; }}\n\
-.fav-toggle {{ display: inline-flex; align-items: center; gap: 6px; font-size: 0.9rem; color: #e6e8ec; cursor: pointer; }}\n\
+.fav-toggle {{ display: inline-flex; align-items: center; gap: 6px; font-size: 0.9rem; color: #e6e8ec; cursor: pointer; min-height: 36px; }}\n\
 .grid {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr)); gap: 16px; }}\n\
 .card {{ background: #171b22; border: 1px solid #262b36; border-radius: 8px; padding: 14px; display: flex; flex-direction: column; gap: 8px; }}\n\
 .card.is-hidden {{ display: none; }}\n\
@@ -120,15 +124,19 @@ h2 {{ margin: 22px 0 12px 0; font-size: 1.05rem; color: #d1d6e0; }}\n\
 .badge-fav { background: #3b2f13; color: #fcd34d; border: 1px solid #785a1a; }\n\
 .meta { font-size: 0.82rem; color: #b4bac6; margin: 0; }\n\
 .empty { padding: 24px; text-align: center; color: #8c95a6; border: 1px dashed #2d3340; border-radius: 8px; }\n\
+.site-footer { margin-top: 28px; padding-top: 14px; border-top: 1px solid #262b36; font-size: 0.82rem; color: #b4bac6; }\n\
+@media (prefers-reduced-motion: reduce) {\n\
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }\n\
+}\n\
 @media print {\n\
   body { background: #ffffff; color: #111827; padding: 12px; }\n\
-  .controls { display: none; }\n\
+  .skip-link, .controls { display: none; }\n\
   .stat, .card { background: #ffffff; border-color: #d1d5db; color: #111827; }\n\
-  .meta { color: #374151; }\n\
+  .meta, .site-footer { color: #374151; }\n\
   .card { break-inside: avoid; page-break-inside: avoid; }\n\
 }\n\
 </style>\n\
-</head>\n<body>\n<header>\n  <h1>zorya-photo Selection Report</h1>\n  <div class=\"stats\">\n",
+</head>\n<body>\n<a class=\"skip-link\" href=\"#main-content\">Skip to photos</a>\n<header>\n  <h1>zorya-photo Selection Report</h1>\n  <div class=\"stats\">\n",
     );
 
     let _ = writeln!(
@@ -158,17 +166,19 @@ h2 {{ margin: 22px 0 12px 0; font-size: 1.05rem; color: #d1d6e0; }}\n\
 
     out.push_str(
         "  </div>\n\
-  <div class=\"controls\">\n\
+  <div class=\"controls\" role=\"search\" aria-label=\"Filter photos\">\n\
     <label for=\"search-input\">Filter:</label>\n\
     <input id=\"search-input\" type=\"search\" placeholder=\"Search filename...\" aria-label=\"Search filename\">\n\
+    <label for=\"decision-filter\">Decision:</label>\n\
     <select id=\"decision-filter\" aria-label=\"Decision filter\">\n\
       <option value=\"all\">All</option>\n\
       <option value=\"keep\">Keep</option>\n\
       <option value=\"reject\">Reject</option>\n\
     </select>\n\
     <label class=\"fav-toggle\"><input id=\"favorites-only\" type=\"checkbox\"> Favorites only</label>\n\
+    <span id=\"filter-status\" class=\"sr-only\" role=\"status\" aria-live=\"polite\" aria-atomic=\"true\"></span>\n\
   </div>\n\
-</header>\n<main>\n",
+</header>\n<main id=\"main-content\" tabindex=\"-1\">\n",
     );
 
     render_section(
@@ -192,16 +202,21 @@ h2 {{ margin: 22px 0 12px 0; font-size: 1.05rem; color: #d1d6e0; }}\n\
 
     out.push_str(
         "</main>\n\
+<footer class=\"site-footer\">\n\
+  Offline local report generated by zorya-photo. No cookies, no tracking, no external requests, and no browser storage used.\n\
+</footer>\n\
 <script>\n\
 (function () {\n\
   var search = document.getElementById('search-input');\n\
   var select = document.getElementById('decision-filter');\n\
   var favOnly = document.getElementById('favorites-only');\n\
+  var status = document.getElementById('filter-status');\n\
   var cards = document.querySelectorAll('.card');\n\
   function applyFilters() {\n\
     var q = (search && search.value ? search.value : '').toLowerCase();\n\
     var d = select && select.value ? select.value : 'all';\n\
     var f = !!(favOnly && favOnly.checked);\n\
+    var visible = 0;\n\
     for (var i = 0; i < cards.length; i++) {\n\
       var card = cards[i];\n\
       var matchDecision = d === 'all' || card.getAttribute('data-decision') === d;\n\
@@ -210,14 +225,17 @@ h2 {{ margin: 22px 0 12px 0; font-size: 1.05rem; color: #d1d6e0; }}\n\
       var matchFav = !f || card.getAttribute('data-favorite') === 'true';\n\
       if (matchDecision && matchSearch && matchFav) {\n\
         card.classList.remove('is-hidden');\n\
+        visible += 1;\n\
       } else {\n\
         card.classList.add('is-hidden');\n\
       }\n\
     }\n\
+    if (status) { status.textContent = 'Showing ' + visible + ' of ' + cards.length + ' photos.'; }\n\
   }\n\
   if (search) { search.addEventListener('input', applyFilters); }\n\
   if (select) { select.addEventListener('change', applyFilters); }\n\
   if (favOnly) { favOnly.addEventListener('change', applyFilters); }\n\
+  applyFilters();\n\
 })();\n\
 </script>\n\
 </body>\n</html>\n",
@@ -235,7 +253,7 @@ fn render_section(
     burst_lookup: &HashMap<&Path, usize>,
     options: &ViewerOptions,
 ) {
-    let _ = writeln!(out, "  <section>");
+    let _ = writeln!(out, "  <section aria-label=\"{}\">", escape_html(title));
     let _ = writeln!(out, "    <h2>{} ({})</h2>", escape_html(title), items.len());
 
     if items.is_empty() {
@@ -690,5 +708,16 @@ mod tests {
         assert!(html.contains("Overridden reasons: unsupported extension"));
         assert!(html.contains("id=\"favorites-only\""));
         assert!(html.contains("card.getAttribute('data-favorite') === 'true'"));
+        assert!(html.contains("class=\"skip-link\" href=\"#main-content\""));
+        assert!(html.contains("<main id=\"main-content\" tabindex=\"-1\">"));
+        assert!(html.contains("role=\"search\" aria-label=\"Filter photos\""));
+        assert!(html.contains("<label for=\"decision-filter\">Decision:</label>"));
+        assert!(html.contains("id=\"filter-status\""));
+        assert!(html.contains("aria-live=\"polite\""));
+        assert!(html.contains("prefers-reduced-motion: reduce"));
+        assert!(html.contains("<section aria-label=\"Keep\">"));
+        assert!(html.contains("<section aria-label=\"Reject\">"));
+        assert!(html.contains("<footer class=\"site-footer\">"));
+        assert!(html.contains("No cookies, no tracking, no external requests"));
     }
 }

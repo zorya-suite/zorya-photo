@@ -593,16 +593,24 @@ pub fn render_client_gallery_html(manifest: &SelectionsManifest) -> Result<Strin
 <title>{title}</title>\n\
 <style>\n\
 :root {{ color-scheme: dark light; font-family: system-ui, -apple-system, sans-serif; }}\n\
+*, *::before, *::after {{ box-sizing: border-box; }}\n\
 body {{ margin: 0; padding: 24px; background: #0f1115; color: #e6e8ec; line-height: 1.45; }}\n\
+.skip-link {{ position: absolute; left: 16px; top: -48px; z-index: 100; background: #171b22; color: #e6e8ec; border: 1px solid #93c5fd; border-radius: 6px; padding: 8px 12px; text-decoration: none; font-size: 0.9rem; }}\n\
+.skip-link:focus {{ top: 16px; }}\n\
+.sr-only {{ position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }}\n\
 header {{ margin-bottom: 20px; padding-bottom: 14px; border-bottom: 1px solid #262b36; display: flex; flex-direction: column; gap: 12px; }}\n\
 h1 {{ margin: 0; font-size: 1.35rem; }}\n\
 .stats {{ display: flex; flex-wrap: wrap; gap: 10px; font-size: 0.88rem; }}\n\
 .stat {{ background: #171b22; border: 1px solid #262b36; border-radius: 6px; padding: 6px 10px; color: #b4bac6; }}\n\
 .controls {{ display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }}\n\
-.controls input, .controls select, .controls button {{ background: #171b22; color: #e6e8ec; border: 1px solid #323948; border-radius: 6px; padding: 6px 10px; font-size: 0.9rem; }}\n\
-a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible {{ outline: 2px solid #93c5fd; outline-offset: 2px; }}\n\
+.controls input, .controls select, .controls button {{ background: #171b22; color: #e6e8ec; border: 1px solid #323948; border-radius: 6px; padding: 8px 12px; font-size: 0.9rem; min-height: 36px; }}\n\
+a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible, [tabindex=\"-1\"]:focus-visible {{ outline: 2px solid #93c5fd; outline-offset: 2px; }}\n\
 .controls button {{ cursor: pointer; }}\n\
 .controls button.primary {{ background: #163b29; border-color: #225c40; color: #6ee7b7; font-weight: 600; }}\n\
+.consent-box {{ background: #171b22; border: 1px solid #262b36; border-radius: 6px; padding: 10px 12px; font-size: 0.85rem; color: #b4bac6; display: flex; flex-direction: column; gap: 6px; }}\n\
+.consent-toggle {{ display: inline-flex; align-items: flex-start; gap: 8px; color: #e6e8ec; cursor: pointer; }}\n\
+.consent-toggle input {{ margin-top: 2px; }}\n\
+.status-msg {{ margin: 0; font-size: 0.82rem; color: #b4bac6; min-height: 1.2em; }}\n\
 .grid {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr)); gap: 16px; }}\n\
 .card {{ background: #171b22; border: 1px solid #262b36; border-radius: 8px; padding: 14px; display: flex; flex-direction: column; gap: 8px; }}\n\
 .card.is-selected {{ border-color: #22c55e; box-shadow: 0 0 0 1px rgba(34, 197, 94, 0.35); }}\n\
@@ -617,27 +625,33 @@ a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible
 .badge-fav {{ background: #3b2f13; color: #fcd34d; border: 1px solid #785a1a; }}\n\
 .meta {{ font-size: 0.8rem; color: #b4bac6; margin: 0; }}\n\
 .card-actions {{ display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }}\n\
-.btn-select {{ background: #1e2430; color: #e6e8ec; border: 1px solid #323948; border-radius: 6px; padding: 6px 10px; font-weight: 600; cursor: pointer; }}\n\
+.btn-select {{ background: #1e2430; color: #e6e8ec; border: 1px solid #323948; border-radius: 6px; padding: 8px 12px; font-weight: 600; cursor: pointer; min-height: 36px; }}\n\
 .card.is-selected .btn-select {{ background: #163b29; color: #6ee7b7; border-color: #225c40; }}\n\
-.note-input {{ background: #101318; color: #e6e8ec; border: 1px solid #323948; border-radius: 6px; padding: 6px 8px; font-size: 0.85rem; }}\n\
+.note-input {{ background: #101318; color: #e6e8ec; border: 1px solid #323948; border-radius: 6px; padding: 8px 10px; font-size: 0.85rem; min-height: 36px; }}\n\
 .empty {{ padding: 24px; text-align: center; color: #8c95a6; border: 1px dashed #2d3340; border-radius: 8px; }}\n\
+.site-footer {{ margin-top: 28px; padding-top: 14px; border-top: 1px solid #262b36; font-size: 0.82rem; color: #b4bac6; }}\n\
+@media (prefers-reduced-motion: reduce) {{\n\
+  *, *::before, *::after {{ animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }}\n\
+}}\n\
 @media print {{\n\
   body {{ background: #ffffff; color: #111827; padding: 12px; }}\n\
-  .controls {{ display: none; }}\n\
+  .skip-link, .controls, .consent-box {{ display: none; }}\n\
   .stat, .card {{ background: #ffffff; border-color: #d1d5db; color: #111827; }}\n\
-  .meta {{ color: #374151; }}\n\
+  .meta, .site-footer {{ color: #374151; }}\n\
   .card {{ break-inside: avoid; page-break-inside: avoid; }}\n\
 }}\n\
 </style>\n\
-</head>\n<body>\n<header>\n\
+</head>\n<body>\n<a class=\"skip-link\" href=\"#main-content\">Skip to photos</a>\n<header>\n\
   <h1>{title}</h1>\n\
   <div class=\"stats\">\n\
-    <span class=\"stat\" id=\"selected-counter\">Selected: {selected_count} / {total_items}</span>\n\
+    <span class=\"stat\" id=\"selected-counter\" role=\"status\" aria-live=\"polite\" aria-atomic=\"true\">Selected: {selected_count} / {total_items}</span>\n\
     <span class=\"stat\">Schema: {SELECTIONS_SCHEMA_VERSION}</span>\n\
     <span class=\"stat\">Local static gallery &middot; EXIF/GPS stripped copies</span>\n\
   </div>\n\
-  <div class=\"controls\">\n\
+  <div class=\"controls\" role=\"search\" aria-label=\"Filter gallery photos\">\n\
+    <label for=\"search-input\">Filter:</label>\n\
     <input id=\"search-input\" type=\"search\" placeholder=\"Search filename...\" aria-label=\"Search filename\">\n\
+    <label for=\"selection-filter\">Status:</label>\n\
     <select id=\"selection-filter\" aria-label=\"Selection filter\">\n\
       <option value=\"all\">All</option>\n\
       <option value=\"selected\">Selected</option>\n\
@@ -646,7 +660,17 @@ a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible
     <button type=\"button\" id=\"download-json\" class=\"primary\">Download selections.json</button>\n\
     <button type=\"button\" id=\"reset-selections\">Reset</button>\n\
   </div>\n\
-</header>\n<main>\n{cards_html}</main>\n\
+  <div class=\"consent-box\" role=\"region\" aria-label=\"Privacy and local storage consent\">\n\
+    <label class=\"consent-toggle\">\n\
+      <input id=\"storage-consent\" type=\"checkbox\">\n\
+      <span>Save my selections and notes in this browser (localStorage only). Leave unchecked to keep them in memory for this tab only.</span>\n\
+    </label>\n\
+    <p id=\"gallery-status\" class=\"status-msg\" role=\"status\" aria-live=\"polite\" aria-atomic=\"true\"></p>\n\
+  </div>\n\
+</header>\n<main id=\"main-content\" tabindex=\"-1\">\n{cards_html}</main>\n\
+<footer class=\"site-footer\">\n\
+  Offline static gallery generated by zorya-photo. No cookies, no tracking, and no external network requests. Browser storage is only used if you opt in above.\n\
+</footer>\n\
 <script id=\"zorya-selections-data\" type=\"application/json\">{embedded_json}</script>\n\
 <script>\n\
 (function () {{\n\
@@ -654,18 +678,30 @@ a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible
   if (!dataEl) {{ return; }}\n\
   var manifest = JSON.parse(dataEl.textContent || '{{}}');\n\
   var storageKey = 'zorya-gallery:{storage_scope}';\n\
+  var consentKey = 'zorya-gallery-consent:{storage_scope}';\n\
+  var consentCheckbox = document.getElementById('storage-consent');\n\
+  var statusEl = document.getElementById('gallery-status');\n\
   var state = {{}};\n\
+  var storageEnabled = false;\n\
   try {{\n\
-    var saved = window.localStorage.getItem(storageKey);\n\
-    if (saved) {{ state = JSON.parse(saved) || {{}}; }}\n\
-  }} catch (_err) {{}}\n\
+    storageEnabled = window.localStorage.getItem(consentKey) === 'true';\n\
+    if (storageEnabled) {{\n\
+      var saved = window.localStorage.getItem(storageKey);\n\
+      if (saved) {{ state = JSON.parse(saved) || {{}}; }}\n\
+    }}\n\
+  }} catch (_err) {{ storageEnabled = false; }}\n\
+  if (consentCheckbox) {{ consentCheckbox.checked = storageEnabled; }}\n\
   var cards = document.querySelectorAll('.card');\n\
   var counter = document.getElementById('selected-counter');\n\
   var search = document.getElementById('search-input');\n\
   var filter = document.getElementById('selection-filter');\n\
   var downloadBtn = document.getElementById('download-json');\n\
   var resetBtn = document.getElementById('reset-selections');\n\
+  function announce(msg) {{\n\
+    if (statusEl) {{ statusEl.textContent = msg; }}\n\
+  }}\n\
   function saveState() {{\n\
+    if (!storageEnabled) {{ return; }}\n\
     try {{ window.localStorage.setItem(storageKey, JSON.stringify(state)); }} catch (_err) {{}}\n\
   }}\n\
   function syncFromState() {{\n\
@@ -712,6 +748,27 @@ a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible
       if (okQ && okF) {{ card.classList.remove('is-hidden'); }} else {{ card.classList.add('is-hidden'); }}\n\
     }}\n\
   }}\n\
+  if (consentCheckbox) {{\n\
+    consentCheckbox.addEventListener('change', function () {{\n\
+      storageEnabled = !!consentCheckbox.checked;\n\
+      if (storageEnabled) {{\n\
+        try {{ window.localStorage.setItem(consentKey, 'true'); }} catch (_err) {{ storageEnabled = false; }}\n\
+        if (storageEnabled) {{\n\
+          saveState();\n\
+          announce('Local browser storage enabled for this gallery.');\n\
+        }} else {{\n\
+          consentCheckbox.checked = false;\n\
+          announce('Local browser storage unavailable; keeping selections in memory only.');\n\
+        }}\n\
+      }} else {{\n\
+        try {{\n\
+          window.localStorage.removeItem(storageKey);\n\
+          window.localStorage.removeItem(consentKey);\n\
+        }} catch (_err) {{}}\n\
+        announce('Saved browser data cleared; keeping selections in memory only.');\n\
+      }}\n\
+    }});\n\
+  }}\n\
   for (var k = 0; k < cards.length; k++) {{\n\
     (function (card) {{\n\
       var id = card.getAttribute('data-id');\n\
@@ -751,6 +808,7 @@ a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible
       a.click();\n\
       document.body.removeChild(a);\n\
       URL.revokeObjectURL(url);\n\
+      announce('Downloaded selections.json.');\n\
     }});\n\
   }}\n\
   if (resetBtn) {{\n\
@@ -762,6 +820,7 @@ a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible
       }}\n\
       try {{ window.localStorage.removeItem(storageKey); }} catch (_err) {{}}\n\
       syncFromState();\n\
+      announce('Selections cleared.');\n\
     }});\n\
   }}\n\
   syncFromState();\n\
@@ -1538,6 +1597,18 @@ mod tests {
         assert!(html_a.contains("<meta name=\"referrer\" content=\"no-referrer\">"));
         assert!(html_a.contains("<meta name=\"robots\" content=\"noindex, nofollow\">"));
         assert!(html_a.contains("minmax(min(100%, 280px), 1fr)"));
+        assert!(html_a.contains("class=\"skip-link\" href=\"#main-content\""));
+        assert!(html_a.contains("<main id=\"main-content\" tabindex=\"-1\">"));
+        assert!(html_a.contains("role=\"search\" aria-label=\"Filter gallery photos\""));
+        assert!(html_a.contains("<label for=\"search-input\">Filter:</label>"));
+        assert!(html_a.contains("<label for=\"selection-filter\">Status:</label>"));
+        assert!(html_a.contains("id=\"selected-counter\" role=\"status\" aria-live=\"polite\""));
+        assert!(html_a.contains("id=\"gallery-status\" class=\"status-msg\" role=\"status\""));
+        assert!(html_a.contains("id=\"storage-consent\" type=\"checkbox\""));
+        assert!(html_a.contains("if (!storageEnabled) { return; }"));
+        assert!(html_a.contains("prefers-reduced-motion: reduce"));
+        assert!(html_a.contains("<footer class=\"site-footer\">"));
+        assert!(html_a.contains("No cookies, no tracking, and no external network requests"));
         assert!(!html_a.contains("</script><!--"));
         assert!(html_a.contains("<\\/script><\\!--\\u2028\\u2029"));
 
@@ -1552,6 +1623,19 @@ mod tests {
         assert_ne!(
             key_line_a, key_line_b,
             "distinct galleries with same title and count must use distinct localStorage keys"
+        );
+
+        let consent_key_a = html_a
+            .lines()
+            .find(|l| l.contains("var consentKey ="))
+            .expect("consentKey line a");
+        let consent_key_b = html_b
+            .lines()
+            .find(|l| l.contains("var consentKey ="))
+            .expect("consentKey line b");
+        assert_ne!(
+            consent_key_a, consent_key_b,
+            "distinct galleries must use distinct localStorage consent keys"
         );
 
         for bad_rel in [
