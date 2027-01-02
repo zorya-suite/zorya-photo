@@ -1,10 +1,10 @@
 use zorya_photo::{
     dispatch_colab_job, evaluate_colab_consent, is_colab_offload_feature_enabled,
     validate_colab_config, validate_colab_control_csv, validate_colab_manifest,
-    validate_safe_relative_path,
-    BatchEgressAuthorization, ColabConsentRecord, ColabJobInputItem, ColabJobManifest,
-    ColabOffloadConfig, ColabOffloadError, ColabReceiptStatus, ColabTaskKind, ColabWorker,
-    ContentClassification, DisabledColabWorker, DryRunColabWorker, COLAB_OFFLOAD_SCHEMA_VERSION,
+    validate_safe_relative_path, BatchEgressAuthorization, ColabConsentRecord, ColabJobInputItem,
+    ColabJobManifest, ColabOffloadConfig, ColabOffloadError, ColabReceiptStatus, ColabTaskKind,
+    ColabWorker, ContentClassification, DisabledColabWorker, DryRunColabWorker,
+    COLAB_OFFLOAD_SCHEMA_VERSION,
 };
 
 const VALID_SHA256: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -364,7 +364,8 @@ fn dispatch_and_workers_respect_compile_and_runtime_gates() {
 
 #[test]
 fn control_csv_validation_fails_closed_on_invalid_paths_and_malformed_input() {
-    let valid_csv = "id,relative_path,note\n1,frames/synth_001.jpg,ok\n2,\"frames/synth_002.jpg\",ok\n";
+    let valid_csv =
+        "id,relative_path,note\n1,frames/synth_001.jpg,ok\n2,\"frames/synth_002.jpg\",ok\n";
     let paths = validate_colab_control_csv(valid_csv).expect("valid synthetic control CSV");
     assert_eq!(
         paths,
@@ -414,4 +415,3 @@ fn control_csv_validation_fails_closed_on_invalid_paths_and_malformed_input() {
         );
     }
 }
-
