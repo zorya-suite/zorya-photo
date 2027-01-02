@@ -13,7 +13,7 @@ Todas as features opcionais em `Cargo.toml` permanecem **desligadas por padrão*
 ## Escopo sintético offline (catálogo, CSV e publicação)
 
 - **CSV sintético sem foto**: `render_selection_csv` e `write_selection_csv` serializam `SelectionReport` determinístico em RFC 4180 com neutralização de fórmulas (`neutralize_csv_formula`), mesmo quando a entrada não possui arquivo de foto/preview em disco (`focus_score: None`).
-- **Regressão de dHash**: `compute_dhash_64` e `hamming_distance_u64` são testados com buffer idêntico (distância `0`), variação mínima (`<= DEFAULT_MAX_DHASH_DISTANCE`, `10`), buffer distinto/invertido (`> DEFAULT_MAX_DHASH_DISTANCE`), buffer constante (`0`) e dimensões/tamanhos inválidos (`None`).
+- **Regressão de dHash**: `compute_dhash_64` e `hamming_distance_u64` são testados com buffer idêntico (distância `0`), variação mínima (`<= DEFAULT_MAX_DHASH_DISTANCE`, `10`), buffer distinto/invertido (`> DEFAULT_MAX_DHASH_DISTANCE`), buffer constante (`0`), dimensões positivas menores que `9x8` (`8x8` retorna `Some(0)`, conforme contrato de `downsample_luma_area`) e dimensões zero/tamanho incompatível (`None`).
 - **Garantias**: zero fotos reais, zero dados pessoais, zero arquivos binários de imagem e zero chamadas de rede.
 
 ## Como verificar

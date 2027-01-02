@@ -143,9 +143,11 @@ fn synthetic_dhash_regression_thresholds_and_edge_cases() {
         "minor perturbation must remain within DEFAULT_MAX_DHASH_DISTANCE"
     );
 
-    // Invalid / too-small buffers return None without panicking.
+    // Valid positive dimensions smaller than 9x8 are supported by downsample_luma_area.
+    assert_eq!(compute_dhash_64(&[0u8; 64], 8, 8), Some(0));
+
+    // Invalid dimensions (zero) or mismatched buffer length return None without panicking.
     assert_eq!(compute_dhash_64(&[], 0, 0), None);
-    assert_eq!(compute_dhash_64(&[0u8; 64], 8, 8), None);
     assert_eq!(compute_dhash_64(&[0u8; 10], 32, 32), None);
 }
 
