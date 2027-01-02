@@ -66,7 +66,7 @@
 | --- | --- | --- | --- | --- |
 | 28 | Licenças de imagens, vídeos e ilustrações verificadas | `Não se aplica` | Nenhum arquivo de imagem, vídeo ou ilustração é distribuído no repositório (verificado em toda a árvore de arquivos) | Registrar licença caso ativos visuais sejam adicionados |
 | 29 | Licenças de fontes tipográficas verificadas | `Não se aplica` | Nenhuma fonte tipográfica empacotada; `src/viewer.rs` e `src/delivery.rs` usam apenas `system-ui, -apple-system, sans-serif` | Registrar licença caso fontes web sejam adicionadas |
-| 30 | Licenças de código aberto e dependências auditadas | `Já existe` | Projeto licenciado sob `MIT OR Apache-2.0` (`Cargo.toml`, `LICENSE-MIT`, `LICENSE-APACHE`); inventário de 182 pacotes auditado via `cargo metadata --all-features` na Seção 3 (`Cargo.toml` inalterado desde `fa0732f`) | Reexecutar `cargo metadata --all-features --locked` no release e submeter a revisão jurídica |
+| 30 | Licenças de código aberto e dependências auditadas | `Já existe` | Projeto licenciado sob `MIT OR Apache-2.0` (`Cargo.toml`, `LICENSE-MIT`, `LICENSE-APACHE`); inventário de 182 pacotes auditado via `cargo metadata --all-features` na Seção 3 (dependências em `Cargo.toml` inalteradas desde `fa0732f`; PR #47 adicionou apenas a feature `colab-offload = []` sem novas dependências) | Reexecutar `cargo metadata --all-features --locked` no release e submeter a revisão jurídica |
 | 31 | Proibição de logos ou marcas de clientes/parceiros sem autorização expressa | `Já existe` | Zero logos ou marcas de clientes/parceiros no repositório; regra explícita em `docs/TERMOS_DE_USO_RASCUNHO.md` | Manter governança de marca |
 | 32 | Auditoria de SDKs, analytics e rastreadores de terceiros | `Já existe` | Zero SDKs de analytics ou rastreadores; `src/perf_harness.rs` é exclusivamente local/offline sem rede; cliente HTTP opcional `ureq` (`rustls`) atrás da feature `ai-provider` desligada por padrão (`Cargo.toml`, `src/ai_provider.rs`) | Manter inventário atualizado a cada nova dependência |
 | 33 | Não treinar IA com dados de clientes sem autorização expressa | `Já existe` | `src/ai_provider.rs` (`check_egress_policy` bloqueia dados restritos e endpoints que gravam entradas/saídas); `src/retouch.rs` bloqueia upload por padrão; avisos em `src/lightroom_ai.rs` e `src/layer2_face_pose.rs` | Manter invariantes em `tests/contract_privacy_hardening.rs` |
@@ -97,7 +97,7 @@ Levantamento factual obtido diretamente de `Cargo.toml`, `cargo metadata --forma
 | `ureq` | `3.6.0` | `ai-provider` *(desligada por padrão)* | `MIT OR Apache-2.0` | **Sim (somente se habilitada e acionada explicitamente)** | Cliente HTTP síncrono com `rustls` |
 
 ### 3.3 Auditoria de Dependências Transitivas (`--all-features`)
-- **Total de pacotes resolvidos (`--all-features`):** 182 pacotes (incluindo `zorya-photo`) na auditoria do PR #16 (`Cargo.toml` inalterado desde `fa0732f`; `Cargo.lock` não é versionado no Git, portanto reexecutar em ambiente com rede no *release*).
+- **Total de pacotes resolvidos (`--all-features`):** 182 pacotes (incluindo `zorya-photo`) na auditoria do PR #16 (dependências em `Cargo.toml` inalteradas desde `fa0732f`; PR #47 adicionou apenas a feature `colab-offload = []` sem novas dependências; `Cargo.lock` não é versionado no Git, portanto reexecutar em ambiente com rede no *release*).
 - **Pacotes sem licença declarada:** `0` (`MISSING_LICENSE: []`).
 - **Pacotes com menção copyleft / copyleft fraco:** apenas `r-efi 7.2.0` (dependência transitiva), licenciado como `MIT OR Apache-2.0 OR LGPL-2.1-or-later` — possui opção permissiva `MIT OR Apache-2.0` compatível com o projeto.
 - **Crates de rede / TLS (compiladas apenas com `--features ai-provider`):** `ureq`, `ureq-proto`, `http`, `rustls`, `rustls-pki-types`, `rustls-webpki`, `webpki-roots`, `aws-lc-rs`, `ring`. No build padrão (`default = []`), nenhuma crate de rede ou TLS é compilada.
@@ -115,3 +115,22 @@ Nenhum peso `.onnx` ou `.tflite` é distribuído no Git nem baixado automaticame
 ### 3.5 Ativos Estáticos, Fontes, Mídia e Rastreadores
 - **Imagens, vídeos, ilustrações e fontes:** nenhum arquivo empacotado no repositório.
 - **Analytics / Rastreadores / Cookies:** nenhum presente.
+
+---
+
+## 4. Checklist Operacional de CI e Release (Issue #32)
+
+### 4.1 Portões Automatizados no CI (`.github/workflows/ci.yml`)
+- [x] Permissão mínima explícita (`permissions: contents: read`) no workflow.
+- [x] Higiene de release: garante `default = []` em `Cargo.toml` e bloqueia arquivos rastreados `.env` (exceto `.env.example`), `*.pem`, `*.key`, `*.onnx` e `*.tflite`.
+- [x] Formatação (`cargo fmt --all -- --check`), análise estática (`cargo clippy --all-targets -- -D warnings`), testes (`cargo test --all-targets`) e doc-tests (`cargo test --doc`).
+- [x] Matriz de features em CI cobrindo `retouch-ai-suggestions`, `ai-provider`, `colab-offload` (`clippy` + `test`), `ml-eyes` (`test`) e `layer2-ort` (`clippy` + `test`).
+
+### 4.2 Verificações Manuais Obrigatórias Antes do Release
+- [ ] Todos os checks do CI verdes no PR de release, usando apenas dados/fixtures sintéticos (sem foto de cliente, sem catálogo real e sem chaves/segredos).
+- [ ] Reexecutar `cargo metadata --format-version 1 --all-features --locked` em ambiente de release travado (pois `Cargo.lock` não é versionado no Git) e confirmar zero pacotes sem licença.
+- [ ] Confirmar navegação por teclado e foco visível nos HTMLs estáticos gerados (`src/viewer.rs`, `src/delivery.rs`) em navegador local.
+- [ ] Manter compatibilidade com **Lightroom normal** (não empurrar Lightroom Classic).
+- [ ] Resolver itens `Aguardando aprovação` (dados institucionais e revisão jurídica por advogado habilitado).
+- [ ] Aprovação explícita de Pedro antes de qualquer merge, tag de release, deploy ou publicação externa.
+
