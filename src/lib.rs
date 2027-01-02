@@ -157,6 +157,7 @@ pub use selector::{
 };
 pub use viewer::{
     escape_html, render_selection_html, render_selection_html_with_options, ViewerOptions,
+    OFFLINE_HTML_CSP,
 };
 
 /// Scans `root` according to `criteria.recursive` and evaluates all discovered candidates.

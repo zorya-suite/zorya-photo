@@ -1098,3 +1098,40 @@ fn cli_delivery_gallery_safety_guards() {
         sentinel
     );
 }
+
+#[test]
+fn cli_viewer_html_refuses_overwrite_and_dangling_symlink() {
+    let dir = TempTestDir::new("viewer_guards");
+    let src_dir = dir.path().join("src");
+    fs::create_dir_all(&src_dir).expect("create src");
+
+    let existing_html = dir.path().join("existing.html");
+    let sentinel = b"<!DOCTYPE html><title>keep</title>";
+    fs::write(&existing_html, sentinel).expect("write sentinel");
+
+    let overwrite = Command::new(cli_bin())
+        .arg(&src_dir)
+        .arg("--viewer-html")
+        .arg(&existing_html)
+        .output()
+        .expect("run --viewer-html overwrite");
+    assert!(!overwrite.status.success());
+    assert_eq!(fs::read(&existing_html).unwrap(), sentinel);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let nonexistent_target = dir.path().join("must_not_exist.html");
+        let link_path = dir.path().join("dangling.html");
+        symlink(&nonexistent_target, &link_path).expect("create dangling symlink");
+
+        let dangling = Command::new(cli_bin())
+            .arg(&src_dir)
+            .arg("--viewer-html")
+            .arg(&link_path)
+            .output()
+            .expect("run --viewer-html dangling symlink");
+        assert!(!dangling.status.success());
+        assert!(!nonexistent_target.exists());
+    }
+}

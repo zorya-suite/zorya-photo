@@ -1,6 +1,6 @@
 use crate::model::SelectionReport;
 use crate::raw_meta::{extract_raw_metadata_from_file, fnv1a_64};
-use crate::viewer::escape_html;
+use crate::viewer::{escape_html, OFFLINE_HTML_CSP};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
@@ -183,6 +183,8 @@ pub enum DeliveryError {
     },
     #[error("JSON serialization error: {0}")]
     Serialize(#[from] serde_json::Error),
+    #[error("invalid selections manifest: {0}")]
+    InvalidManifest(#[from] SelectionsValidationError),
 }
 
 // PT-BR: Opções de configuração para exportação da galeria local de seleção.
@@ -490,8 +492,23 @@ pub fn verify_selection_item_checksum(
 // EN-GB: Renders the local static client-selection gallery (self-contained HTML/CSS/JS, zero external assets).
 // AI-CTX: Works directly via file:// with no server or deployment; exports updated zorya.selections.v1 JSON via Blob.
 pub fn render_client_gallery_html(manifest: &SelectionsManifest) -> Result<String, DeliveryError> {
+    validate_selections_manifest(manifest)?;
     let title = escape_html(&manifest.gallery_title);
-    let embedded_json = serde_json::to_string(manifest)?.replace("</", "<\\/");
+    let embedded_json = serde_json::to_string(manifest)?
+        .replace("</", "<\\/")
+        .replace("<!--", "<\\!--")
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029");
+    let mut scope_material = String::new();
+    scope_material.push_str(&manifest.gallery_title);
+    scope_material.push('\n');
+    for item in &manifest.items {
+        scope_material.push_str(&item.id);
+        scope_material.push(':');
+        scope_material.push_str(&item.filename);
+        scope_material.push('\n');
+    }
+    let storage_scope = format!("{:#018x}", fnv1a_64(scope_material.as_bytes()));
 
     let mut cards_html = String::with_capacity(manifest.items.len() * 512);
     if manifest.items.is_empty() {
@@ -570,6 +587,9 @@ pub fn render_client_gallery_html(manifest: &SelectionsManifest) -> Result<Strin
         "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n\
 <meta charset=\"utf-8\">\n\
 <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
+<meta http-equiv=\"Content-Security-Policy\" content=\"{OFFLINE_HTML_CSP}\">\n\
+<meta name=\"referrer\" content=\"no-referrer\">\n\
+<meta name=\"robots\" content=\"noindex, nofollow\">\n\
 <title>{title}</title>\n\
 <style>\n\
 :root {{ color-scheme: dark light; font-family: system-ui, -apple-system, sans-serif; }}\n\
@@ -583,7 +603,7 @@ h1 {{ margin: 0; font-size: 1.35rem; }}\n\
 a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible {{ outline: 2px solid #93c5fd; outline-offset: 2px; }}\n\
 .controls button {{ cursor: pointer; }}\n\
 .controls button.primary {{ background: #163b29; border-color: #225c40; color: #6ee7b7; font-weight: 600; }}\n\
-.grid {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 16px; }}\n\
+.grid {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr)); gap: 16px; }}\n\
 .card {{ background: #171b22; border: 1px solid #262b36; border-radius: 8px; padding: 14px; display: flex; flex-direction: column; gap: 8px; }}\n\
 .card.is-selected {{ border-color: #22c55e; box-shadow: 0 0 0 1px rgba(34, 197, 94, 0.35); }}\n\
 .card.is-hidden {{ display: none; }}\n\
@@ -633,7 +653,7 @@ a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible
   var dataEl = document.getElementById('zorya-selections-data');\n\
   if (!dataEl) {{ return; }}\n\
   var manifest = JSON.parse(dataEl.textContent || '{{}}');\n\
-  var storageKey = 'zorya-gallery:' + (manifest.gallery_title || 'default') + ':' + String(manifest.total_items || 0);\n\
+  var storageKey = 'zorya-gallery:{storage_scope}';\n\
   var state = {{}};\n\
   try {{\n\
     var saved = window.localStorage.getItem(storageKey);\n\
@@ -757,13 +777,28 @@ a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible
 // EN-GB: Derives a deterministic JPEG filename with collision suffix (_2, _3, ...).
 // AI-CTX: Always emits .jpg because delivery copies are stripped JPEG images or embedded previews.
 fn plan_delivery_filename(source_path: &Path, collision_index: usize) -> Option<String> {
-    let stem = source_path.file_stem()?.to_str()?;
+    let raw_stem = source_path.file_stem()?.to_str()?;
+    let sanitized: String = raw_stem
+        .chars()
+        .map(|ch| match ch {
+            '/' | '\\' | '\0' | ':' => '_',
+            other => other,
+        })
+        .collect();
+    let stem = sanitized.trim_matches('.');
+    if stem.is_empty() {
+        return None;
+    }
     let suffix = if collision_index == 0 {
         String::new()
     } else {
         format!("_{}", collision_index + 1)
     };
-    Some(format!("{stem}{suffix}.jpg"))
+    let filename = format!("{stem}{suffix}.jpg");
+    if !is_safe_relative_path(&filename, false) {
+        return None;
+    }
+    Some(filename)
 }
 
 // PT-BR: Grava bytes de forma atômica em um arquivo novo no mesmo diretório de destino, sem sobrescrever.
@@ -807,7 +842,7 @@ fn write_bytes_atomic_no_overwrite(dest_path: &Path, bytes: &[u8]) -> Result<(),
         })?;
         drop(tmp_file);
 
-        if dest_path.exists() {
+        if dest_path.symlink_metadata().is_ok() {
             return Err(DeliveryError::TargetAlreadyExists(dest_path.to_path_buf()));
         }
         fs::rename(&tmp_path, dest_path).map_err(|source| DeliveryError::Io {
@@ -836,10 +871,10 @@ pub fn run_delivery_export(
     let gallery_path = options.output_dir.join("index.html");
 
     if !options.dry_run {
-        if selections_path.exists() {
+        if selections_path.symlink_metadata().is_ok() {
             return Err(DeliveryError::TargetAlreadyExists(selections_path));
         }
-        if gallery_path.exists() {
+        if gallery_path.symlink_metadata().is_ok() {
             return Err(DeliveryError::TargetAlreadyExists(gallery_path));
         }
     }
@@ -918,7 +953,7 @@ pub fn run_delivery_export(
         };
 
         let dest_path = photos_dir.join(&filename);
-        if dest_path == *source_path || dest_path.exists() {
+        if dest_path == *source_path || dest_path.symlink_metadata().is_ok() {
             delivery_report.skipped_existing += 1;
             delivery_report.items.push(DeliveryExportItem {
                 source_path: source_path.clone(),
@@ -1456,5 +1491,113 @@ mod tests {
             .expect_err("must refuse overwrite");
         assert!(matches!(err, DeliveryError::TargetAlreadyExists(_)));
         assert_eq!(fs::read(out.join("selections.json")).unwrap(), sentinel);
+    }
+
+    #[test]
+    fn render_client_gallery_html_enforces_csp_privacy_meta_and_rejects_unsafe_manifest() {
+        let make_manifest =
+            |title: &str, filename: &str, rel_path: &str, note: &str| SelectionsManifest {
+                schema_version: String::from(SELECTIONS_SCHEMA_VERSION),
+                gallery_title: String::from(title),
+                total_items: 1,
+                selected_count: 0,
+                exif_stripped: true,
+                items: vec![DeliverySelectionItem {
+                    id: String::from("0001"),
+                    filename: String::from(filename),
+                    relative_path: String::from(rel_path),
+                    source_filename: String::from(filename),
+                    bytes: 128,
+                    fnv1a_64: None,
+                    exif_stripped: true,
+                    metadata_segments_removed: 2,
+                    metadata_bytes_removed: 64,
+                    favorite: false,
+                    rating: None,
+                    label: None,
+                    focus_score: None,
+                    client_selected: false,
+                    client_note: String::from(note),
+                }],
+            };
+
+        let safe_a = make_manifest(
+            "Shared Title",
+            "alpha.jpg",
+            "photos/alpha.jpg",
+            "</script><!--\u{2028}\u{2029}",
+        );
+        let safe_b = make_manifest("Shared Title", "bravo.jpg", "photos/bravo.jpg", "");
+
+        let html_a = render_client_gallery_html(&safe_a).expect("render safe_a");
+        let html_b = render_client_gallery_html(&safe_b).expect("render safe_b");
+
+        assert!(html_a.contains(&format!(
+            "http-equiv=\"Content-Security-Policy\" content=\"{OFFLINE_HTML_CSP}\""
+        )));
+        assert!(html_a.contains("<meta name=\"referrer\" content=\"no-referrer\">"));
+        assert!(html_a.contains("<meta name=\"robots\" content=\"noindex, nofollow\">"));
+        assert!(html_a.contains("minmax(min(100%, 280px), 1fr)"));
+        assert!(!html_a.contains("</script><!--"));
+        assert!(html_a.contains("<\\/script><\\!--\\u2028\\u2029"));
+
+        let key_line_a = html_a
+            .lines()
+            .find(|l| l.contains("var storageKey ="))
+            .expect("storageKey line a");
+        let key_line_b = html_b
+            .lines()
+            .find(|l| l.contains("var storageKey ="))
+            .expect("storageKey line b");
+        assert_ne!(
+            key_line_a, key_line_b,
+            "distinct galleries with same title and count must use distinct localStorage keys"
+        );
+
+        for bad_rel in [
+            "../secret.jpg",
+            "https://evil.example/track.png",
+            "javascript:alert(1)",
+            "/etc/passwd",
+        ] {
+            let bad = make_manifest("Bad Gallery", "alpha.jpg", bad_rel, "");
+            assert!(
+                matches!(
+                    render_client_gallery_html(&bad),
+                    Err(DeliveryError::InvalidManifest(
+                        SelectionsValidationError::UnsafePath { .. }
+                    ))
+                ),
+                "expected UnsafePath rejection for {bad_rel}"
+            );
+        }
+    }
+
+    #[test]
+    fn plan_delivery_filename_sanitizes_separators_and_colons() {
+        assert_eq!(
+            plan_delivery_filename(Path::new("a:b\\c.jpg"), 0).as_deref(),
+            Some("a_b_c.jpg")
+        );
+        assert_eq!(plan_delivery_filename(Path::new("...jpg"), 0), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn delivery_export_refuses_dangling_symlink_targets() {
+        use std::os::unix::fs::symlink;
+
+        let root = TempDir::new("dangling_symlink");
+        let out = root.path().join("bundle");
+        fs::create_dir_all(&out).expect("create bundle dir");
+        let nonexistent_target = root.path().join("must_not_be_created.json");
+        let selections_link = out.join("selections.json");
+        symlink(&nonexistent_target, &selections_link).expect("create dangling symlink");
+
+        let report = make_report(Vec::new());
+        let err = run_delivery_export(&report, &DeliveryOptions::new(out.clone()))
+            .expect_err("must refuse dangling symlink");
+        assert!(matches!(err, DeliveryError::TargetAlreadyExists(_)));
+        assert!(!nonexistent_target.exists());
     }
 }
