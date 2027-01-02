@@ -70,8 +70,7 @@ fn fixture_stubs_preserve_face_ids_and_return_neutral_defaults() {
     assert_eq!(summary.poses[1].confidence, 0.0);
 
     let json = serde_json::to_string(&summary).expect("serialize summary");
-    let roundtrip: FaceEyePoseSummary =
-        serde_json::from_str(&json).expect("deserialize summary");
+    let roundtrip: FaceEyePoseSummary = serde_json::from_str(&json).expect("deserialize summary");
     assert_eq!(roundtrip, summary);
 }
 
@@ -129,7 +128,10 @@ fn validation_rejects_invalid_inputs() {
     };
     assert!(matches!(
         bad_pose.validate(),
-        Err(ContractError::InvalidAngle { name: "yaw_deg", .. })
+        Err(ContractError::InvalidAngle {
+            name: "yaw_deg",
+            ..
+        })
     ));
 
     let bad_face = FaceDetection {

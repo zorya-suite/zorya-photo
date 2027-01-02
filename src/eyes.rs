@@ -1,5 +1,5 @@
 use crate::focus::FocusScore;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::fs::File;
 use std::io::{ErrorKind, Read};
@@ -22,7 +22,7 @@ pub const YUNET_2023MAR_LICENSE: &str = "MIT";
 pub const YUNET_DEFAULT_INPUT_SIZE: usize = 320;
 
 /// Observed state of an eye for culling/annotation purposes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EyeState {
     Open,
     Closed,
