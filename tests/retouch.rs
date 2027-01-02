@@ -6,15 +6,19 @@ use std::path::PathBuf;
 use std::process::Command;
 use zorya_photo::{
     apply_retouch_to_rgb, decode_bmp_24, encode_bmp_24, evaluate_ai_suggestion_gate,
-    render_retouch_report_text, request_ai_suggestion, run_single_photo_retouch,
-    undo_retouch_output, validate_env_var_name, validate_local_endpoint_url, validate_vault_path,
-    write_retouch_report_json, AiProviderKind, AiSuggestionGateConfig, AiSuggestionGateStatus,
-    CredentialSource, RetouchAdjustments, RetouchError, RetouchOptions, RetouchSuggestion,
-    RetouchSuggestionProvider, RetouchSuggestionRequest, RgbImage, MAX_EXPOSURE_EV,
-    MAX_SATURATION_DELTA, MAX_SHARPEN_AMOUNT, MAX_TEMPERATURE_SHIFT, MAX_TINT_SHIFT,
-    MIN_EXPOSURE_EV, MIN_SATURATION_DELTA, MIN_SHARPEN_AMOUNT, MIN_TEMPERATURE_SHIFT,
-    MIN_TINT_SHIFT, RETOUCH_RECIPE_SCHEMA_VERSION, RETOUCH_REPORT_SCHEMA_VERSION,
-    SELECTIONS_SCHEMA_VERSION,
+    plan_skin_retouch_dry_run, render_retouch_report_text, request_ai_suggestion,
+    run_single_photo_retouch, undo_retouch_output, validate_env_var_name,
+    validate_local_endpoint_url, validate_vault_path, write_retouch_report_json, AiProviderKind,
+    AiSuggestionGateConfig, AiSuggestionGateStatus, CredentialSource, RetouchAdjustments,
+    RetouchError, RetouchOptions, RetouchSuggestion, RetouchSuggestionProvider,
+    RetouchSuggestionRequest, RgbImage, SkinRetouchDryRunPlan, SkinRetouchParams,
+    SkinRetouchPipelinePolicy, SkinRetouchStage, SkinRetouchStageStatus, MAX_EXPOSURE_EV,
+    MAX_SATURATION_DELTA, MAX_SHARPEN_AMOUNT, MAX_SKIN_SHINE_REDUCTION,
+    MAX_SKIN_TEXTURE_PRESERVATION, MAX_SKIN_TONE_EVENNESS, MAX_TEMPERATURE_SHIFT, MAX_TINT_SHIFT,
+    MIN_EXPOSURE_EV, MIN_SATURATION_DELTA, MIN_SHARPEN_AMOUNT, MIN_SKIN_SHINE_REDUCTION,
+    MIN_SKIN_TEXTURE_PRESERVATION, MIN_SKIN_TONE_EVENNESS, MIN_TEMPERATURE_SHIFT, MIN_TINT_SHIFT,
+    RETOUCH_RECIPE_SCHEMA_VERSION, RETOUCH_REPORT_SCHEMA_VERSION,
+    RETOUCH_SKIN_DRY_RUN_SCHEMA_VERSION, SELECTIONS_SCHEMA_VERSION,
 };
 
 fn temp_dir(name: &str) -> PathBuf {
@@ -404,4 +408,239 @@ fn cli_retouch_end_to_end_and_undo() {
     );
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn skin_retouch_params_default_neutral_clamp_and_reject_non_finite() {
+    let neutral = SkinRetouchParams::default();
+    assert!(neutral.is_neutral());
+    let (clamped_neutral, was_clamped) = neutral.clamped().expect("valid neutral skin params");
+    assert_eq!(clamped_neutral, neutral);
+    assert!(!was_clamped);
+    assert_eq!(clamped_neutral.tone_evenness, MIN_SKIN_TONE_EVENNESS);
+    assert_eq!(
+        clamped_neutral.texture_preservation,
+        MAX_SKIN_TEXTURE_PRESERVATION
+    );
+    assert_eq!(clamped_neutral.shine_reduction, MIN_SKIN_SHINE_REDUCTION);
+
+    let over = SkinRetouchParams {
+        tone_evenness: 0.90,
+        texture_preservation: 0.10,
+        shine_reduction: 0.85,
+    };
+    let (clamped_over, was_clamped_over) = over.clamped().expect("clamp over ok");
+    assert!(was_clamped_over);
+    assert_eq!(clamped_over.tone_evenness, MAX_SKIN_TONE_EVENNESS);
+    assert_eq!(
+        clamped_over.texture_preservation,
+        MIN_SKIN_TEXTURE_PRESERVATION
+    );
+    assert_eq!(clamped_over.shine_reduction, MAX_SKIN_SHINE_REDUCTION);
+
+    let under = SkinRetouchParams {
+        tone_evenness: -0.5,
+        texture_preservation: 2.0,
+        shine_reduction: -0.3,
+    };
+    let (clamped_under, was_clamped_under) = under.clamped().expect("clamp under ok");
+    assert!(was_clamped_under);
+    assert_eq!(clamped_under.tone_evenness, MIN_SKIN_TONE_EVENNESS);
+    assert_eq!(
+        clamped_under.texture_preservation,
+        MAX_SKIN_TEXTURE_PRESERVATION
+    );
+    assert_eq!(clamped_under.shine_reduction, MIN_SKIN_SHINE_REDUCTION);
+
+    for bad in [
+        SkinRetouchParams {
+            tone_evenness: f64::NAN,
+            ..Default::default()
+        },
+        SkinRetouchParams {
+            texture_preservation: f64::INFINITY,
+            ..Default::default()
+        },
+        SkinRetouchParams {
+            shine_reduction: f64::NEG_INFINITY,
+            ..Default::default()
+        },
+    ] {
+        assert!(matches!(
+            bad.clamped(),
+            Err(RetouchError::InvalidAdjustment(_))
+        ));
+    }
+}
+
+#[test]
+fn skin_retouch_pipeline_policy_fails_closed_on_any_unsafe_flag() {
+    let default_policy = SkinRetouchPipelinePolicy::default();
+    assert!(default_policy.validate().is_ok());
+    assert!(default_policy.dry_run_only);
+    assert!(default_policy.single_photo_only);
+    assert!(default_policy.preserves_natural_texture);
+    assert!(!default_policy.generative_smoothing_allowed);
+    assert!(!default_policy.face_geometry_changes_allowed);
+    assert!(!default_policy.biometric_identity_changes_allowed);
+    assert!(!default_policy.writes_pixels_or_files);
+    assert!(default_policy.original_file_untouched);
+
+    let invalid_policies = [
+        SkinRetouchPipelinePolicy {
+            dry_run_only: false,
+            ..Default::default()
+        },
+        SkinRetouchPipelinePolicy {
+            single_photo_only: false,
+            ..Default::default()
+        },
+        SkinRetouchPipelinePolicy {
+            preserves_natural_texture: false,
+            ..Default::default()
+        },
+        SkinRetouchPipelinePolicy {
+            generative_smoothing_allowed: true,
+            ..Default::default()
+        },
+        SkinRetouchPipelinePolicy {
+            face_geometry_changes_allowed: true,
+            ..Default::default()
+        },
+        SkinRetouchPipelinePolicy {
+            biometric_identity_changes_allowed: true,
+            ..Default::default()
+        },
+        SkinRetouchPipelinePolicy {
+            writes_pixels_or_files: true,
+            ..Default::default()
+        },
+        SkinRetouchPipelinePolicy {
+            original_file_untouched: false,
+            ..Default::default()
+        },
+    ];
+    for policy in invalid_policies {
+        assert!(matches!(
+            policy.validate(),
+            Err(RetouchError::InvalidAdjustment(_))
+        ));
+    }
+}
+
+#[test]
+fn skin_retouch_dry_run_plan_is_deterministic_validates_inputs_and_round_trips_json() {
+    let synthetic_sha_upper = "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF";
+    let synthetic_sha_lower = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let policy = SkinRetouchPipelinePolicy::default();
+
+    // Rejects invalid filenames and SHA-256 values.
+    for bad_name in ["", "   ", "../portrait.bmp", "sub/portrait.bmp", "a\\b.bmp"] {
+        assert!(matches!(
+            plan_skin_retouch_dry_run(
+                bad_name,
+                synthetic_sha_lower,
+                &SkinRetouchParams::default(),
+                &policy
+            ),
+            Err(RetouchError::InvalidAdjustment(_))
+        ));
+    }
+    for bad_sha in [
+        "",
+        "not-a-sha256",
+        "0123456789abcdef",
+        "zzzz456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    ] {
+        assert!(matches!(
+            plan_skin_retouch_dry_run(
+                "synthetic_portrait.bmp",
+                bad_sha,
+                &SkinRetouchParams::default(),
+                &policy
+            ),
+            Err(RetouchError::InvalidAdjustment(_))
+        ));
+    }
+
+    // Neutral plan marks tone and shine stages as skipped_neutral.
+    let neutral_plan = plan_skin_retouch_dry_run(
+        "synthetic_portrait.bmp",
+        synthetic_sha_upper,
+        &SkinRetouchParams::default(),
+        &policy,
+    )
+    .expect("neutral dry-run plan ok");
+    assert_eq!(
+        neutral_plan.schema_version,
+        RETOUCH_SKIN_DRY_RUN_SCHEMA_VERSION
+    );
+    assert!(neutral_plan.dry_run);
+    assert!(!neutral_plan.pixels_modified);
+    assert!(!neutral_plan.files_written);
+    assert!(!neutral_plan.was_clamped);
+    assert_eq!(neutral_plan.source_sha256, synthetic_sha_lower);
+    assert_eq!(neutral_plan.stages.len(), 6);
+    assert_eq!(
+        neutral_plan.stages[0].stage,
+        SkinRetouchStage::ValidateInputAndPolicy
+    );
+    assert_eq!(
+        neutral_plan.stages[2].status,
+        SkinRetouchStageStatus::SkippedNeutral
+    );
+    assert_eq!(
+        neutral_plan.stages[3].status,
+        SkinRetouchStageStatus::PlannedDryRun
+    );
+    assert_eq!(
+        neutral_plan.stages[4].status,
+        SkinRetouchStageStatus::SkippedNeutral
+    );
+    assert_eq!(
+        neutral_plan.stages[5].stage,
+        SkinRetouchStage::EmitDryRunPlan
+    );
+
+    // Deterministic plan_id regardless of SHA-256 hex casing.
+    let active_params = SkinRetouchParams {
+        tone_evenness: 0.40,
+        texture_preservation: 0.65,
+        shine_reduction: 0.15,
+    };
+    let plan_a = plan_skin_retouch_dry_run(
+        "synthetic_portrait.bmp",
+        synthetic_sha_upper,
+        &active_params,
+        &policy,
+    )
+    .expect("active plan a ok");
+    let plan_b = plan_skin_retouch_dry_run(
+        "synthetic_portrait.bmp",
+        synthetic_sha_lower,
+        &active_params,
+        &policy,
+    )
+    .expect("active plan b ok");
+    assert_eq!(plan_a.plan_id, plan_b.plan_id);
+    assert!(plan_a.was_clamped);
+    assert_eq!(plan_a.applied_params.tone_evenness, MAX_SKIN_TONE_EVENNESS);
+    assert_eq!(
+        plan_a.applied_params.texture_preservation,
+        MIN_SKIN_TEXTURE_PRESERVATION
+    );
+    assert_eq!(plan_a.applied_params.shine_reduction, 0.15);
+    assert_eq!(
+        plan_a.stages[2].status,
+        SkinRetouchStageStatus::PlannedDryRun
+    );
+    assert_eq!(
+        plan_a.stages[4].status,
+        SkinRetouchStageStatus::PlannedDryRun
+    );
+
+    let json = serde_json::to_string_pretty(&plan_a).expect("serialize dry-run plan");
+    let decoded: SkinRetouchDryRunPlan =
+        serde_json::from_str(&json).expect("deserialize dry-run plan");
+    assert_eq!(decoded, plan_a);
 }

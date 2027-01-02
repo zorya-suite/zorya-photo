@@ -123,17 +123,21 @@ pub use raw_meta::{
 };
 pub use retouch::{
     apply_retouch_to_rgb, compute_photo_metrics, decode_bmp_24, encode_bmp_24,
-    evaluate_ai_suggestion_gate, load_single_photo_rgb, render_retouch_report_text,
-    request_ai_suggestion, run_single_photo_retouch, undo_retouch_output, validate_env_var_name,
-    validate_local_endpoint_url, validate_vault_path, write_retouch_report_json, AiProviderKind,
-    AiSuggestionGateConfig, AiSuggestionGateStatus, AiSuggestionGateSummary, BeforeAfterMetadata,
-    CredentialSource, MetricsDelta, PhotoMetricsSnapshot, RetouchAdjustments, RetouchError,
-    RetouchOptions, RetouchRecipe, RetouchReport, RetouchSafetyPolicy, RetouchSuggestion,
-    RetouchSuggestionProvider, RetouchSuggestionRequest, RetouchUndoReport, RetouchUndoStep,
-    RgbImage, MAX_EXPOSURE_EV, MAX_SATURATION_DELTA, MAX_SHARPEN_AMOUNT, MAX_TEMPERATURE_SHIFT,
-    MAX_TINT_SHIFT, MIN_EXPOSURE_EV, MIN_SATURATION_DELTA, MIN_SHARPEN_AMOUNT,
-    MIN_TEMPERATURE_SHIFT, MIN_TINT_SHIFT, RETOUCH_RECIPE_SCHEMA_VERSION,
-    RETOUCH_REPORT_SCHEMA_VERSION,
+    evaluate_ai_suggestion_gate, load_single_photo_rgb, plan_skin_retouch_dry_run,
+    render_retouch_report_text, request_ai_suggestion, run_single_photo_retouch,
+    undo_retouch_output, validate_env_var_name, validate_local_endpoint_url, validate_vault_path,
+    write_retouch_report_json, AiProviderKind, AiSuggestionGateConfig, AiSuggestionGateStatus,
+    AiSuggestionGateSummary, BeforeAfterMetadata, CredentialSource, MetricsDelta,
+    PhotoMetricsSnapshot, RetouchAdjustments, RetouchError, RetouchOptions, RetouchRecipe,
+    RetouchReport, RetouchSafetyPolicy, RetouchSuggestion, RetouchSuggestionProvider,
+    RetouchSuggestionRequest, RetouchUndoReport, RetouchUndoStep, RgbImage, SkinRetouchDryRunPlan,
+    SkinRetouchParams, SkinRetouchPipelinePolicy, SkinRetouchStage, SkinRetouchStagePlan,
+    SkinRetouchStageStatus, MAX_EXPOSURE_EV, MAX_SATURATION_DELTA, MAX_SHARPEN_AMOUNT,
+    MAX_SKIN_SHINE_REDUCTION, MAX_SKIN_TEXTURE_PRESERVATION, MAX_SKIN_TONE_EVENNESS,
+    MAX_TEMPERATURE_SHIFT, MAX_TINT_SHIFT, MIN_EXPOSURE_EV, MIN_SATURATION_DELTA,
+    MIN_SHARPEN_AMOUNT, MIN_SKIN_SHINE_REDUCTION, MIN_SKIN_TEXTURE_PRESERVATION,
+    MIN_SKIN_TONE_EVENNESS, MIN_TEMPERATURE_SHIFT, MIN_TINT_SHIFT, RETOUCH_RECIPE_SCHEMA_VERSION,
+    RETOUCH_REPORT_SCHEMA_VERSION, RETOUCH_SKIN_DRY_RUN_SCHEMA_VERSION,
 };
 pub use scanner::{scan_directory, ScanError};
 pub use selector::{
